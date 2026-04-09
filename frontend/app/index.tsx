@@ -1462,9 +1462,10 @@ const styles = StyleSheet.create({
     backgroundColor: '#fff',
     borderBottomWidth: 1,
     borderBottomColor: '#e2e8f0',
+    marginBottom: 0,
   },
   headerTitle: {
-    fontSize: 20,
+    fontSize: 22,
     fontWeight: 'bold',
     color: '#1e293b',
   },
@@ -1475,13 +1476,14 @@ const styles = StyleSheet.create({
   },
   logoutButton: {
     paddingHorizontal: 16,
-    paddingVertical: 8,
+    paddingVertical: 10,
     backgroundColor: '#ef4444',
     borderRadius: 8,
   },
   logoutText: {
     color: '#fff',
     fontWeight: '600',
+    fontSize: 14,
   },
   card: {
     backgroundColor: '#fff',
@@ -1529,6 +1531,7 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     alignItems: 'center',
     marginBottom: 12,
+    minHeight: 56,
   },
   checkInButton: {
     backgroundColor: '#22c55e',
@@ -1547,6 +1550,7 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     alignItems: 'center',
     marginBottom: 16,
+    minHeight: 56,
   },
   productionButtonText: {
     color: '#fff',
@@ -1596,6 +1600,7 @@ const styles = StyleSheet.create({
     borderRadius: 8,
     alignItems: 'center',
     marginTop: 8,
+    minHeight: 52,
   },
   primaryButtonText: {
     color: '#fff',
@@ -1604,13 +1609,14 @@ const styles = StyleSheet.create({
   },
   backButton: {
     paddingHorizontal: 16,
-    paddingVertical: 8,
+    paddingVertical: 10,
     backgroundColor: '#64748b',
     borderRadius: 8,
   },
   backButtonText: {
     color: '#fff',
     fontWeight: '600',
+    fontSize: 14,
   },
   loomName: {
     fontSize: 18,
@@ -1633,19 +1639,20 @@ const styles = StyleSheet.create({
     fontSize: 16,
     color: '#64748b',
     textAlign: 'center',
+    paddingVertical: 20,
   },
   tabContainer: {
-    flexDirection: 'row',
     backgroundColor: '#fff',
     borderBottomWidth: 1,
     borderBottomColor: '#e2e8f0',
+    paddingHorizontal: 8,
   },
   tab: {
-    flex: 1,
     paddingVertical: 16,
-    alignItems: 'center',
-    borderBottomWidth: 2,
+    paddingHorizontal: 20,
+    borderBottomWidth: 3,
     borderBottomColor: 'transparent',
+    minWidth: 100,
   },
   activeTab: {
     borderBottomColor: '#2563eb',
@@ -1663,10 +1670,11 @@ const styles = StyleSheet.create({
   },
   addButton: {
     backgroundColor: '#2563eb',
-    paddingVertical: 14,
+    paddingVertical: 16,
     borderRadius: 8,
     alignItems: 'center',
     marginBottom: 16,
+    minHeight: 52,
   },
   addButtonText: {
     color: '#fff',
@@ -1697,13 +1705,18 @@ const styles = StyleSheet.create({
     color: '#475569',
   },
   listItem: {
+    backgroundColor: '#fff',
+    borderRadius: 8,
+    padding: 16,
+    marginBottom: 12,
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    backgroundColor: '#fff',
-    padding: 16,
-    borderRadius: 8,
-    marginBottom: 8,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.05,
+    shadowRadius: 2,
+    elevation: 2,
   },
   listItemContent: {
     flex: 1,
@@ -1712,25 +1725,27 @@ const styles = StyleSheet.create({
     fontSize: 16,
     fontWeight: '600',
     color: '#1e293b',
+    marginBottom: 4,
   },
   listItemSubtitle: {
-    fontSize: 14,
+    fontSize: 13,
     color: '#64748b',
-    marginTop: 2,
   },
   deleteButton: {
-    paddingHorizontal: 12,
-    paddingVertical: 6,
+    paddingHorizontal: 16,
+    paddingVertical: 8,
     backgroundColor: '#ef4444',
     borderRadius: 6,
+    marginLeft: 12,
+    minHeight: 36,
+    justifyContent: 'center',
   },
   deleteButtonText: {
     color: '#fff',
-    fontSize: 12,
+    fontSize: 13,
     fontWeight: '600',
   },
   chipContainer: {
-    flexDirection: 'row',
     marginBottom: 16,
   },
   chip: {
@@ -1780,6 +1795,11 @@ const styles = StyleSheet.create({
     marginBottom: 12,
     borderLeftWidth: 4,
     borderLeftColor: '#2563eb',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.05,
+    shadowRadius: 2,
+    elevation: 2,
   },
   reportTitle: {
     fontSize: 16,
@@ -1892,9 +1912,10 @@ const styles = StyleSheet.create({
   settleButton: {
     flex: 1,
     backgroundColor: '#2563eb',
-    paddingVertical: 10,
+    paddingVertical: 12,
     borderRadius: 8,
     alignItems: 'center',
+    minHeight: 44,
   },
   settleButtonText: {
     color: '#fff',
@@ -1904,16 +1925,18 @@ const styles = StyleSheet.create({
   loanGiveButton: {
     flex: 1,
     backgroundColor: '#22c55e',
-    paddingVertical: 10,
+    paddingVertical: 12,
     borderRadius: 8,
     alignItems: 'center',
+    minHeight: 44,
   },
   loanReduceButton: {
     flex: 1,
     backgroundColor: '#f97316',
-    paddingVertical: 10,
+    paddingVertical: 12,
     borderRadius: 8,
     alignItems: 'center',
+    minHeight: 44,
   },
   loanButtonText: {
     color: '#fff',
@@ -1930,6 +1953,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     alignItems: 'center',
     padding: 20,
+    zIndex: 1000,
   },
   modal: {
     backgroundColor: '#fff',
@@ -1962,9 +1986,10 @@ const styles = StyleSheet.create({
   },
   modalButton: {
     flex: 1,
-    paddingVertical: 12,
+    paddingVertical: 14,
     borderRadius: 8,
     alignItems: 'center',
+    minHeight: 48,
   },
   cancelButton: {
     backgroundColor: '#94a3b8',
