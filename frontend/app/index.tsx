@@ -29,6 +29,7 @@ export default function App() {
   const [user, setUser] = useState<User | null>(null);
   const [token, setToken] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [selectedRole, setSelectedRole] = useState<'Admin' | 'Employee' | null>(null);
 
   useEffect(() => {
     checkAuth();
@@ -57,6 +58,7 @@ export default function App() {
     setToken(null);
     setUser(null);
     setIsLoggedIn(false);
+    setSelectedRole(null);
   };
 
   if (loading) {
@@ -68,11 +70,23 @@ export default function App() {
   }
 
   if (!isLoggedIn) {
-    return <LoginScreen onLoginSuccess={(token, user) => {
-      setToken(token);
-      setUser(user);
-      setIsLoggedIn(true);
-    }} />;
+    // Show role selection first
+    if (!selectedRole) {
+      return <RoleSelectionScreen onSelectRole={setSelectedRole} />;
+    }
+    
+    // Show login based on selected role
+    return (
+      <LoginScreen
+        role={selectedRole}
+        onLoginSuccess={(token, user) => {
+          setToken(token);
+          setUser(user);
+          setIsLoggedIn(true);
+        }}
+        onBack={() => setSelectedRole(null)}
+      />
+    );
   }
 
   if (user?.role === 'Admin') {
@@ -82,8 +96,46 @@ export default function App() {
   return <EmployeeHome user={user!} token={token!} onLogout={handleLogout} />;
 }
 
+// Role Selection Screen
+function RoleSelectionScreen({ onSelectRole }: { onSelectRole: (role: 'Admin' | 'Employee') => void }) {
+  return (
+    <SafeAreaView style={styles.container}>
+      <View style={styles.roleSelectionContainer}>
+        <Text style={styles.title}>Powerloom Factory</Text>
+        <Text style={styles.subtitle}>Workforce Tracking System</Text>
+        
+        <Text style={styles.roleSelectionTitle}>Select Your Role</Text>
+        
+        <TouchableOpacity
+          style={[styles.roleSelectionButton, styles.adminRoleButton]}
+          onPress={() => onSelectRole('Admin')}
+        >
+          <Text style={styles.roleSelectionButtonText}>ADMIN</Text>
+          <Text style={styles.roleSelectionButtonSubtext}>Management & Reports</Text>
+        </TouchableOpacity>
+        
+        <TouchableOpacity
+          style={[styles.roleSelectionButton, styles.employeeRoleButton]}
+          onPress={() => onSelectRole('Employee')}
+        >
+          <Text style={styles.roleSelectionButtonText}>EMPLOYEE</Text>
+          <Text style={styles.roleSelectionButtonSubtext}>Attendance & Production</Text>
+        </TouchableOpacity>
+      </View>
+    </SafeAreaView>
+  );
+}
+
 // Login Screen
-function LoginScreen({ onLoginSuccess }: { onLoginSuccess: (token: string, user: User) => void }) {
+function LoginScreen({
+  role,
+  onLoginSuccess,
+  onBack
+}: {
+  role: 'Admin' | 'Employee';
+  onLoginSuccess: (token: string, user: User) => void;
+  onBack: () => void;
+}) {
   const [loginId, setLoginId] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
@@ -130,8 +182,12 @@ function LoginScreen({ onLoginSuccess }: { onLoginSuccess: (token: string, user:
         style={styles.flexOne}
       >
         <View style={styles.loginContainer}>
+          <TouchableOpacity onPress={onBack} style={styles.backButtonTop}>
+            <Text style={styles.backButtonTopText}>← Back</Text>
+          </TouchableOpacity>
+          
           <Text style={styles.title}>Powerloom Factory</Text>
-          <Text style={styles.subtitle}>Workforce Tracking</Text>
+          <Text style={styles.subtitle}>{role} Login</Text>
 
           <View style={styles.inputContainer}>
             <Text style={styles.label}>Login ID</Text>
@@ -165,7 +221,7 @@ function LoginScreen({ onLoginSuccess }: { onLoginSuccess: (token: string, user:
             {loading ? (
               <ActivityIndicator color="#fff" />
             ) : (
-              <Text style={styles.primaryButtonText}>LOGIN</Text>
+              <Text style={styles.primaryButtonText}>LOGIN AS {role.toUpperCase()}</Text>
             )}
           </TouchableOpacity>
         </View>
@@ -2039,5 +2095,63 @@ const styles = StyleSheet.create({
     fontSize: 15,
     fontWeight: 'bold',
     color: '#f97316',
+  },
+  roleSelectionContainer: {
+    flex: 1,
+    justifyContent: 'center',
+    padding: 24,
+  },
+  roleSelectionTitle: {
+    fontSize: 20,
+    fontWeight: '600',
+    color: '#475569',
+    textAlign: 'center',
+    marginTop: 48,
+    marginBottom: 32,
+  },
+  roleSelectionButton: {
+    paddingVertical: 32,
+    borderRadius: 16,
+    alignItems: 'center',
+    marginBottom: 20,
+    minHeight: 120,
+    justifyContent: 'center',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.15,
+    shadowRadius: 8,
+    elevation: 5,
+  },
+  adminRoleButton: {
+    backgroundColor: '#2563eb',
+  },
+  employeeRoleButton: {
+    backgroundColor: '#22c55e',
+  },
+  roleSelectionButtonText: {
+    color: '#fff',
+    fontSize: 28,
+    fontWeight: 'bold',
+    marginBottom: 8,
+  },
+  roleSelectionButtonSubtext: {
+    color: '#fff',
+    fontSize: 14,
+    opacity: 0.9,
+  },
+  backButtonTop: {
+    position: 'absolute',
+    top: 20,
+    left: 20,
+    zIndex: 10,
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+    backgroundColor: '#f1f5f9',
+    borderRadius: 8,
+  },
+  backButtonTopText: {
+    color: '#475569',
+    fontSize: 14,
+    fontWeight: '600',
   },
 });
