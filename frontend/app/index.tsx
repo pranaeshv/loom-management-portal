@@ -1462,7 +1462,6 @@ const styles = StyleSheet.create({
     backgroundColor: '#fff',
     borderBottomWidth: 1,
     borderBottomColor: '#e2e8f0',
-    marginBottom: 0,
   },
   headerTitle: {
     fontSize: 22,
