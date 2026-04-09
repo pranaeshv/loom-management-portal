@@ -411,6 +411,15 @@ function EmployeeHome({ user, token, onLogout }: { user: User; token: string; on
               <Text style={styles.statLabel}>Weekly Earnings:</Text>
               <Text style={styles.statValueGreen}>₹{financial.weekly_total_wage}</Text>
             </View>
+            <View style={styles.statRow}>
+              <Text style={styles.statLabel}>Bonus Earned Today:</Text>
+              <Text style={[styles.statValue, { 
+                color: financial.bonus_earned_today > 0 ? '#22c55e' : '#64748b',
+                fontWeight: 'bold'
+              }]}>
+                ₹{financial.bonus_earned_today || 0}
+              </Text>
+            </View>
           </View>
         )}
 

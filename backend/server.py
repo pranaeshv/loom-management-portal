@@ -386,8 +386,12 @@ async def submit_production(data: ProductionSubmit, user = Depends(get_current_u
         }
         production_records.append(production_record)
     
-    # Calculate bonus: >10 sarees = 100, else 0
-    bonus = 100 if total_sarees > 10 else 0
+    # Calculate bonus: If ANY loom has sarees > 10, bonus = 100, else 0
+    bonus = 0
+    for prod in data.productions:
+        if prod["output"] > 10:
+            bonus = 100
+            break  # Found at least one loom with >10, apply bonus
     
     # Insert all production records
     if production_records:
@@ -899,11 +903,21 @@ async def get_financial_status(user = Depends(get_current_user)):
     if not employee:
         raise HTTPException(status_code=404, detail="Employee not found")
     
+    # Get today's wage record to check bonus
+    today = date.today().isoformat()
+    wage_record = await db.wages.find_one({
+        "employee_id": user["employee_id"],
+        "date": today
+    })
+    
+    bonus_earned = wage_record.get("bonus", 0) if wage_record else 0
+    
     return {
         "weekly_sarees_count": employee.get("weekly_sarees_count", 0),
         "weekly_total_wage": round(employee.get("weekly_total_wage", 0), 2),
         "remaining_loan": round(employee.get("remaining_loan", 0), 2),
-        "total_loan_given": round(employee.get("total_loan_given", 0), 2)
+        "total_loan_given": round(employee.get("total_loan_given", 0), 2),
+        "bonus_earned_today": bonus_earned
     }
 
 # Admin - Employee Summary
