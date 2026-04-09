@@ -583,7 +583,7 @@ function ProductionScreen({ token, onBack }: { token: string; onBack: () => void
 
 // Admin Dashboard
 function AdminDashboard({ user, token, onLogout }: { user: User; token: string; onLogout: () => void }) {
-  const [activeTab, setActiveTab] = useState<'employees' | 'looms' | 'assignments' | 'reports' | 'wages'>('employees');
+  const [activeTab, setActiveTab] = useState<'employees' | 'looms' | 'assignments' | 'wages' | 'analytics'>('employees');
 
   return (
     <SafeAreaView style={styles.container}>
@@ -624,21 +624,23 @@ function AdminDashboard({ user, token, onLogout }: { user: User; token: string; 
           <Text style={[styles.tabText, activeTab === 'wages' && styles.activeTabText]}>Wages</Text>
         </TouchableOpacity>
         <TouchableOpacity
-          style={[styles.tab, activeTab === 'reports' && styles.activeTab]}
-          onPress={() => setActiveTab('reports')}
+          style={[styles.tab, activeTab === 'analytics' && styles.activeTab]}
+          onPress={() => setActiveTab('analytics')}
         >
-          <Text style={[styles.tabText, activeTab === 'reports' && styles.activeTabText]}>Reports</Text>
+          <Text style={[styles.tabText, activeTab === 'analytics' && styles.activeTabText]}>Analytics</Text>
         </TouchableOpacity>
       </ScrollView>
 
       {/* Tab Content */}
-      <ScrollView style={styles.flexOne}>
-        {activeTab === 'employees' && <EmployeesTab token={token} />}
-        {activeTab === 'looms' && <LoomsTab token={token} />}
-        {activeTab === 'assignments' && <AssignmentsTab token={token} />}
-        {activeTab === 'wages' && <WagesTab token={token} />}
-        {activeTab === 'reports' && <ReportsTab token={token} />}
-      </ScrollView>
+      <View style={styles.flexOne}>
+        <ScrollView style={styles.flexOne} contentContainerStyle={styles.tabContent}>
+          {activeTab === 'employees' && <EmployeesTab token={token} />}
+          {activeTab === 'looms' && <LoomsTab token={token} />}
+          {activeTab === 'assignments' && <AssignmentsTab token={token} />}
+          {activeTab === 'wages' && <WagesTab token={token} />}
+          {activeTab === 'analytics' && <AnalyticsTab token={token} />}
+        </ScrollView>
+      </View>
     </SafeAreaView>
   );
 }
@@ -1389,6 +1391,298 @@ function WagesTab({ token }: { token: string }) {
           </View>
         </View>
       )}
+    </View>
+  );
+}
+
+// Analytics Tab
+function AnalyticsTab({ token }: { token: string}) {
+  const [analytics, setAnalytics] = useState<any>(null);
+  const [loading, setLoading] = useState(true);
+  const [exporting, setExporting] = useState(false);
+
+  useEffect(() => {
+    fetchAnalytics();
+  }, []);
+
+  const fetchAnalytics = async () => {
+    try {
+      const response = await fetch(`${API_URL}/api/admin/employees/summary`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await response.json();
+      
+      // Calculate overview metrics
+      const totalEmployees = data.employees.length;
+      const totalSarees = data.employees.reduce((sum: number, emp: any) => sum + emp.weekly_sarees, 0);
+      const totalWages = data.employees.reduce((sum: number, emp: any) => sum + emp.weekly_wage, 0);
+      const totalLoans = data.employees.reduce((sum: number, emp: any) => sum + emp.remaining_loan, 0);
+      
+      // Get top performers
+      const sorted = [...data.employees].sort((a: any, b: any) => b.weekly_sarees - a.weekly_sarees);
+      const topPerformers = sorted.slice(0, 3);
+      
+      setAnalytics({
+        overview: { totalEmployees, totalSarees, totalWages, totalLoans },
+        employees: data.employees,
+        topPerformers
+      });
+    } catch (error) {
+      Alert.alert('Error', 'Failed to fetch analytics');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const generatePDFReport = async () => {
+    setExporting(true);
+    
+    try {
+      // Create HTML content for PDF
+      const htmlContent = `
+        <!DOCTYPE html>
+        <html>
+        <head>
+          <meta charset="utf-8">
+          <style>
+            body { font-family: Arial, sans-serif; padding: 20px; }
+            h1 { color: #2563eb; border-bottom: 3px solid #2563eb; padding-bottom: 10px; }
+            h2 { color: #475569; margin-top: 30px; }
+            table { width: 100%; border-collapse: collapse; margin-top: 15px; }
+            th { background: #2563eb; color: white; padding: 12px; text-align: left; }
+            td { padding: 10px; border-bottom: 1px solid #e2e8f0; }
+            .metric { background: #f8fafc; padding: 15px; margin: 10px 0; border-radius: 8px; }
+            .metric-label { color: #64748b; font-size: 14px; }
+            .metric-value { color: #1e293b; font-size: 24px; font-weight: bold; }
+            .status-improving { color: #22c55e; font-weight: bold; }
+            .status-stable { color: #f97316; font-weight: bold; }
+            .status-declining { color: #ef4444; font-weight: bold; }
+          </style>
+        </head>
+        <body>
+          <h1>Powerloom Factory - Performance Report</h1>
+          <p>Generated on: ${new Date().toLocaleDateString()}</p>
+          
+          <h2>Overview Metrics</h2>
+          <div style="display: grid; grid-template-columns: repeat(2, 1fr); gap: 15px;">
+            <div class="metric">
+              <div class="metric-label">Total Employees</div>
+              <div class="metric-value">${analytics?.overview.totalEmployees || 0}</div>
+            </div>
+            <div class="metric">
+              <div class="metric-label">Total Sarees (This Week)</div>
+              <div class="metric-value">${analytics?.overview.totalSarees || 0}</div>
+            </div>
+            <div class="metric">
+              <div class="metric-label">Total Wages (This Week)</div>
+              <div class="metric-value">₹${analytics?.overview.totalWages?.toFixed(2) || 0}</div>
+            </div>
+            <div class="metric">
+              <div class="metric-label">Total Loans Pending</div>
+              <div class="metric-value">₹${analytics?.overview.totalLoans?.toFixed(2) || 0}</div>
+            </div>
+          </div>
+          
+          <h2>Employee Performance</h2>
+          <table>
+            <thead>
+              <tr>
+                <th>Employee</th>
+                <th>Looms</th>
+                <th>Weekly Sarees</th>
+                <th>Weekly Wage</th>
+                <th>Prev Week</th>
+                <th>Growth</th>
+                <th>Status</th>
+                <th>Loan</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${analytics?.employees.map((emp: any) => `
+                <tr>
+                  <td>${emp.name}</td>
+                  <td>${emp.looms_assigned}</td>
+                  <td>${emp.weekly_sarees}</td>
+                  <td>₹${emp.weekly_wage.toFixed(2)}</td>
+                  <td>${emp.previous_week_sarees}</td>
+                  <td>${emp.growth >= 0 ? '+' : ''}${emp.growth}</td>
+                  <td class="status-${emp.status.toLowerCase()}">${emp.status}</td>
+                  <td>₹${emp.remaining_loan.toFixed(2)}</td>
+                </tr>
+              `).join('') || ''}
+            </tbody>
+          </table>
+          
+          <h2>Top Performers</h2>
+          <table>
+            <thead>
+              <tr>
+                <th>Rank</th>
+                <th>Employee</th>
+                <th>Weekly Sarees</th>
+                <th>Weekly Wage</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${analytics?.topPerformers.map((emp: any, index: number) => `
+                <tr style="background: ${index === 0 ? '#fef3c7' : 'white'}">
+                  <td>${index + 1}</td>
+                  <td>${emp.name}</td>
+                  <td>${emp.weekly_sarees}</td>
+                  <td>₹${emp.weekly_wage.toFixed(2)}</td>
+                </tr>
+              `).join('') || ''}
+            </tbody>
+          </table>
+        </body>
+        </html>
+      `;
+
+      // For now, show alert (PDF generation would require expo-print package)
+      Alert.alert(
+        'PDF Report Ready',
+        'Report generated successfully! In production, this would download as PDF.\n\nTo enable PDF download, install expo-print package.',
+        [
+          { text: 'OK' },
+          {
+            text: 'Copy HTML',
+            onPress: () => console.log(htmlContent)
+          }
+        ]
+      );
+      
+    } catch (error) {
+      Alert.alert('Error', 'Failed to generate report');
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  if (loading) {
+    return <ActivityIndicator size="large" color="#2563eb" style={{ marginTop: 20 }} />;
+  }
+
+  return (
+    <View>
+      <View style={styles.analyticsHeader}>
+        <Text style={styles.sectionTitle}>Analytics Dashboard</Text>
+        <TouchableOpacity
+          style={styles.exportButton}
+          onPress={generatePDFReport}
+          disabled={exporting}
+        >
+          {exporting ? (
+            <ActivityIndicator color="#fff" size="small" />
+          ) : (
+            <Text style={styles.exportButtonText}>📄 DOWNLOAD REPORT</Text>
+          )}
+        </TouchableOpacity>
+      </View>
+
+      {/* Overview Metrics */}
+      <View style={styles.card}>
+        <Text style={styles.cardTitle}>Overview Metrics</Text>
+        <View style={styles.metricsGrid}>
+          <View style={styles.metricCard}>
+            <Text style={styles.metricLabel}>Total Employees</Text>
+            <Text style={styles.metricValue}>{analytics?.overview.totalEmployees}</Text>
+          </View>
+          <View style={styles.metricCard}>
+            <Text style={styles.metricLabel}>Total Sarees (Week)</Text>
+            <Text style={[styles.metricValue, { color: '#2563eb' }]}>{analytics?.overview.totalSarees}</Text>
+          </View>
+          <View style={styles.metricCard}>
+            <Text style={styles.metricLabel}>Total Wages (Week)</Text>
+            <Text style={[styles.metricValue, { color: '#22c55e' }]}>₹{analytics?.overview.totalWages.toFixed(2)}</Text>
+          </View>
+          <View style={styles.metricCard}>
+            <Text style={styles.metricLabel}>Total Loans</Text>
+            <Text style={[styles.metricValue, { color: '#f97316' }]}>₹{analytics?.overview.totalLoans.toFixed(2)}</Text>
+          </View>
+        </View>
+      </View>
+
+      {/* Top Performers */}
+      <View style={styles.card}>
+        <Text style={styles.cardTitle}>🏆 Top Performers</Text>
+        {analytics?.topPerformers.map((emp: any, index: number) => (
+          <View
+            key={emp.id}
+            style={[
+              styles.topPerformerCard,
+              index === 0 && styles.topPerformerFirst
+            ]}
+          >
+            <View style={styles.topPerformerRank}>
+              <Text style={styles.topPerformerRankText}>#{index + 1}</Text>
+            </View>
+            <View style={styles.topPerformerInfo}>
+              <Text style={styles.topPerformerName}>{emp.name}</Text>
+              <Text style={styles.topPerformerStats}>
+                {emp.weekly_sarees} sarees • ₹{emp.weekly_wage.toFixed(2)}
+              </Text>
+            </View>
+            {index === 0 && (
+              <View style={styles.topPerformerBadge}>
+                <Text style={styles.topPerformerBadgeText}>⭐ Best</Text>
+              </View>
+            )}
+          </View>
+        ))}
+      </View>
+
+      {/* Employee Performance */}
+      <View style={styles.card}>
+        <Text style={styles.cardTitle}>Employee Performance</Text>
+        {analytics?.employees.map((emp: any) => (
+          <View key={emp.id} style={styles.analyticsEmployeeCard}>
+            <View style={styles.analyticsEmployeeHeader}>
+              <Text style={styles.analyticsEmployeeName}>{emp.name}</Text>
+              <View style={[
+                styles.statusBadgeSmall,
+                emp.status === 'Improving' && styles.statusImproving,
+                emp.status === 'Stable' && styles.statusStable,
+                emp.status === 'Declining' && styles.statusDeclining
+              ]}>
+                <Text style={styles.statusBadgeText}>{emp.status}</Text>
+              </View>
+            </View>
+            
+            <Text style={styles.analyticsEmployeeLooms}>Looms: {emp.looms_assigned}</Text>
+            
+            <View style={styles.analyticsStatsRow}>
+              <View style={styles.analyticsStat}>
+                <Text style={styles.analyticsStatLabel}>This Week</Text>
+                <Text style={styles.analyticsStatValue}>{emp.weekly_sarees}</Text>
+              </View>
+              <View style={styles.analyticsStat}>
+                <Text style={styles.analyticsStatLabel}>Last Week</Text>
+                <Text style={styles.analyticsStatValue}>{emp.previous_week_sarees}</Text>
+              </View>
+              <View style={styles.analyticsStat}>
+                <Text style={styles.analyticsStatLabel}>Growth</Text>
+                <Text style={[
+                  styles.analyticsStatValue,
+                  { color: emp.growth > 0 ? '#22c55e' : emp.growth < 0 ? '#ef4444' : '#64748b' }
+                ]}>
+                  {emp.growth >= 0 ? '+' : ''}{emp.growth}
+                </Text>
+              </View>
+            </View>
+            
+            <View style={styles.analyticsStatsRow}>
+              <View style={styles.analyticsStat}>
+                <Text style={styles.analyticsStatLabel}>Wage</Text>
+                <Text style={[styles.analyticsStatValue, { color: '#22c55e' }]}>₹{emp.weekly_wage.toFixed(2)}</Text>
+              </View>
+              <View style={styles.analyticsStat}>
+                <Text style={styles.analyticsStatLabel}>Loan</Text>
+                <Text style={[styles.analyticsStatValue, { color: '#f97316' }]}>₹{emp.remaining_loan.toFixed(2)}</Text>
+              </View>
+            </View>
+          </View>
+        ))}
+      </View>
     </View>
   );
 }
@@ -2153,5 +2447,158 @@ const styles = StyleSheet.create({
     color: '#475569',
     fontSize: 14,
     fontWeight: '600',
+  },
+  analyticsHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 16,
+  },
+  exportButton: {
+    backgroundColor: '#2563eb',
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    borderRadius: 8,
+    minHeight: 44,
+    justifyContent: 'center',
+  },
+  exportButtonText: {
+    color: '#fff',
+    fontSize: 14,
+    fontWeight: '600',
+  },
+  metricsGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 12,
+  },
+  metricCard: {
+    flex: 1,
+    minWidth: '45%',
+    backgroundColor: '#f8fafc',
+    padding: 16,
+    borderRadius: 8,
+    borderLeftWidth: 4,
+    borderLeftColor: '#2563eb',
+  },
+  metricLabel: {
+    fontSize: 12,
+    color: '#64748b',
+    marginBottom: 8,
+  },
+  metricValue: {
+    fontSize: 24,
+    fontWeight: 'bold',
+    color: '#1e293b',
+  },
+  topPerformerCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#f8fafc',
+    padding: 16,
+    borderRadius: 8,
+    marginBottom: 12,
+  },
+  topPerformerFirst: {
+    backgroundColor: '#fef3c7',
+    borderWidth: 2,
+    borderColor: '#f59e0b',
+  },
+  topPerformerRank: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: '#2563eb',
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginRight: 12,
+  },
+  topPerformerRankText: {
+    color: '#fff',
+    fontSize: 16,
+    fontWeight: 'bold',
+  },
+  topPerformerInfo: {
+    flex: 1,
+  },
+  topPerformerName: {
+    fontSize: 16,
+    fontWeight: 'bold',
+    color: '#1e293b',
+    marginBottom: 4,
+  },
+  topPerformerStats: {
+    fontSize: 13,
+    color: '#64748b',
+  },
+  topPerformerBadge: {
+    backgroundColor: '#f59e0b',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 12,
+  },
+  topPerformerBadgeText: {
+    color: '#fff',
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  analyticsEmployeeCard: {
+    backgroundColor: '#f8fafc',
+    padding: 16,
+    borderRadius: 8,
+    marginBottom: 12,
+  },
+  analyticsEmployeeHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 8,
+  },
+  analyticsEmployeeName: {
+    fontSize: 16,
+    fontWeight: 'bold',
+    color: '#1e293b',
+  },
+  analyticsEmployeeLooms: {
+    fontSize: 13,
+    color: '#64748b',
+    marginBottom: 12,
+  },
+  analyticsStatsRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    marginTop: 8,
+  },
+  analyticsStat: {
+    flex: 1,
+  },
+  analyticsStatLabel: {
+    fontSize: 11,
+    color: '#64748b',
+    marginBottom: 4,
+  },
+  analyticsStatValue: {
+    fontSize: 16,
+    fontWeight: '600',
+    color: '#1e293b',
+  },
+  statusBadgeSmall: {
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 12,
+  },
+  statusImproving: {
+    backgroundColor: '#dcfce7',
+  },
+  statusStable: {
+    backgroundColor: '#fed7aa',
+  },
+  statusDeclining: {
+    backgroundColor: '#fee2e2',
+  },
+  statusBadgeText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: '#1e293b',
   },
 });
