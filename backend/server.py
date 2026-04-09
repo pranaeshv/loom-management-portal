@@ -61,7 +61,7 @@ class AssignmentCreate(BaseModel):
     loom_id: str
 
 class ProductionSubmit(BaseModel):
-    productions: List[dict]  # [{"loom_id": "xxx", "output": 10}]
+    productions: List[dict]  # [{"loom_id": "xxx", "output": 10, "selling_price_per_saree": 200}]
 
 class BonusAdd(BaseModel):
     employee_id: str
@@ -79,6 +79,17 @@ class LoanReduce(BaseModel):
 class WageSettle(BaseModel):
     employee_id: str
     loan_deduction: float
+
+class ExpenseCreate(BaseModel):
+    amount: float
+    type: str  # spares, mechanic, maintenance, other
+    description: str
+    date: str
+
+class ExpenseUpdate(BaseModel):
+    amount: Optional[float] = None
+    type: Optional[str] = None
+    description: Optional[str] = None
 
 # Helper Functions
 def hash_password(password: str) -> str:
