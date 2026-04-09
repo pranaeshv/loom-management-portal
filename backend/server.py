@@ -68,6 +68,18 @@ class BonusAdd(BaseModel):
     date: str
     bonus: float
 
+class LoanGive(BaseModel):
+    employee_id: str
+    amount: float
+
+class LoanReduce(BaseModel):
+    employee_id: str
+    amount: float
+
+class WageSettle(BaseModel):
+    employee_id: str
+    loan_deduction: float
+
 # Helper Functions
 def hash_password(password: str) -> str:
     return bcrypt.hashpw(password.encode('utf-8'), bcrypt.gensalt()).decode('utf-8')
@@ -109,10 +121,25 @@ async def startup_event():
             "login_id": "admin",
             "password": hash_password("admin123"),
             "role": "Admin",
-            "created_at": datetime.utcnow()
+            "created_at": datetime.utcnow(),
+            "weekly_sarees_count": 0,
+            "weekly_total_wage": 0.0,
+            "total_loan_given": 0.0,
+            "remaining_loan": 0.0
         }
         await db.employees.insert_one(admin_data)
         print("✅ Default admin created (admin/admin123)")
+    
+    # Initialize weekly counters for existing employees
+    await db.employees.update_many(
+        {"weekly_sarees_count": {"$exists": False}},
+        {"$set": {
+            "weekly_sarees_count": 0,
+            "weekly_total_wage": 0.0,
+            "total_loan_given": 0.0,
+            "remaining_loan": 0.0
+        }}
+    )
 
 # Auth Endpoints
 @app.post("/api/auth/login")
@@ -298,6 +325,7 @@ async def submit_production(data: ProductionSubmit, user = Depends(get_current_u
     
     # Validate and save productions
     total_wage = 0
+    total_sarees = 0
     production_records = []
     
     for prod in data.productions:
@@ -325,6 +353,7 @@ async def submit_production(data: ProductionSubmit, user = Depends(get_current_u
         rate = loom["rate_per_saree"]
         wage = prod["output"] * rate
         total_wage += wage
+        total_sarees += prod["output"]
         
         production_record = {
             "employee_id": user["employee_id"],
@@ -340,7 +369,18 @@ async def submit_production(data: ProductionSubmit, user = Depends(get_current_u
     if production_records:
         await db.productions.insert_many(production_records)
     
-    # Calculate and save wage
+    # Update weekly counters
+    await db.employees.update_one(
+        {"_id": ObjectId(user["employee_id"])},
+        {
+            "$inc": {
+                "weekly_sarees_count": total_sarees,
+                "weekly_total_wage": total_wage
+            }
+        }
+    )
+    
+    # Calculate and save wage (keeping for compatibility)
     wage_record = {
         "employee_id": user["employee_id"],
         "date": today,
@@ -354,6 +394,7 @@ async def submit_production(data: ProductionSubmit, user = Depends(get_current_u
     return {
         "message": "Production submitted successfully",
         "total_wage": round(total_wage, 2),
+        "total_sarees": total_sarees,
         "productions_count": len(production_records)
     }
 
@@ -370,7 +411,11 @@ async def create_employee(employee: EmployeeCreate, user = Depends(get_admin_use
         "login_id": employee.login_id,
         "password": hash_password(employee.password),
         "role": employee.role,
-        "created_at": datetime.utcnow()
+        "created_at": datetime.utcnow(),
+        "weekly_sarees_count": 0,
+        "weekly_total_wage": 0.0,
+        "total_loan_given": 0.0,
+        "remaining_loan": 0.0
     }
     
     result = await db.employees.insert_one(employee_data)
@@ -657,6 +702,199 @@ async def add_bonus(data: BonusAdd, user = Depends(get_admin_user)):
         "new_bonus": new_bonus,
         "new_final_pay": new_final_pay
     }
+
+# Loan Management Endpoints
+@app.post("/api/admin/loan/give")
+async def give_loan(data: LoanGive, user = Depends(get_admin_user)):
+    if data.amount <= 0:
+        raise HTTPException(status_code=400, detail="Loan amount must be positive")
+    
+    # Update employee loan
+    await db.employees.update_one(
+        {"_id": ObjectId(data.employee_id)},
+        {
+            "$inc": {
+                "total_loan_given": data.amount,
+                "remaining_loan": data.amount
+            }
+        }
+    )
+    
+    # Record transaction
+    transaction = {
+        "employee_id": data.employee_id,
+        "type": "given",
+        "amount": data.amount,
+        "timestamp": datetime.utcnow()
+    }
+    await db.loan_transactions.insert_one(transaction)
+    
+    return {
+        "message": "Loan given successfully",
+        "amount": data.amount
+    }
+
+@app.post("/api/admin/loan/reduce")
+async def reduce_loan(data: LoanReduce, user = Depends(get_admin_user)):
+    if data.amount <= 0:
+        raise HTTPException(status_code=400, detail="Reduction amount must be positive")
+    
+    # Get current employee data
+    employee = await db.employees.find_one({"_id": ObjectId(data.employee_id)})
+    if not employee:
+        raise HTTPException(status_code=404, detail="Employee not found")
+    
+    remaining_loan = employee.get("remaining_loan", 0)
+    
+    if data.amount > remaining_loan:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Cannot reduce more than remaining loan (₹{remaining_loan})"
+        )
+    
+    # Update employee loan
+    await db.employees.update_one(
+        {"_id": ObjectId(data.employee_id)},
+        {"$inc": {"remaining_loan": -data.amount}}
+    )
+    
+    # Record transaction
+    transaction = {
+        "employee_id": data.employee_id,
+        "type": "reduced",
+        "amount": data.amount,
+        "timestamp": datetime.utcnow()
+    }
+    await db.loan_transactions.insert_one(transaction)
+    
+    return {
+        "message": "Loan reduced successfully",
+        "amount": data.amount,
+        "new_remaining": remaining_loan - data.amount
+    }
+
+@app.post("/api/admin/wages/settle")
+async def settle_wages(data: WageSettle, user = Depends(get_admin_user)):
+    # Get employee data
+    employee = await db.employees.find_one({"_id": ObjectId(data.employee_id)})
+    if not employee:
+        raise HTTPException(status_code=404, detail="Employee not found")
+    
+    total_sarees = employee.get("weekly_sarees_count", 0)
+    total_wage = employee.get("weekly_total_wage", 0)
+    remaining_loan = employee.get("remaining_loan", 0)
+    
+    if total_sarees == 0:
+        raise HTTPException(status_code=400, detail="No production to settle")
+    
+    # Validate loan deduction
+    if data.loan_deduction < 0:
+        raise HTTPException(status_code=400, detail="Loan deduction cannot be negative")
+    
+    if data.loan_deduction > remaining_loan:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Loan deduction cannot exceed remaining loan (₹{remaining_loan})"
+        )
+    
+    if data.loan_deduction > total_wage:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Loan deduction cannot exceed total wage (₹{total_wage})"
+        )
+    
+    # Calculate net payable
+    net_payable = total_wage - data.loan_deduction
+    
+    # Save settlement record
+    settlement = {
+        "employee_id": data.employee_id,
+        "total_sarees": total_sarees,
+        "total_wage": total_wage,
+        "loan_deduction": data.loan_deduction,
+        "net_payable": net_payable,
+        "settled_at": datetime.utcnow()
+    }
+    await db.wage_settlements.insert_one(settlement)
+    
+    # Update employee: reduce loan and reset weekly counters
+    await db.employees.update_one(
+        {"_id": ObjectId(data.employee_id)},
+        {
+            "$set": {
+                "weekly_sarees_count": 0,
+                "weekly_total_wage": 0.0
+            },
+            "$inc": {
+                "remaining_loan": -data.loan_deduction
+            }
+        }
+    )
+    
+    # Record loan transaction if deduction was made
+    if data.loan_deduction > 0:
+        transaction = {
+            "employee_id": data.employee_id,
+            "type": "deducted",
+            "amount": data.loan_deduction,
+            "timestamp": datetime.utcnow()
+        }
+        await db.loan_transactions.insert_one(transaction)
+    
+    return {
+        "message": "Wages settled successfully",
+        "total_sarees": total_sarees,
+        "total_wage": round(total_wage, 2),
+        "loan_deduction": round(data.loan_deduction, 2),
+        "net_payable": round(net_payable, 2),
+        "new_remaining_loan": round(remaining_loan - data.loan_deduction, 2)
+    }
+
+# Employee Financial Status
+@app.get("/api/employee/financial-status")
+async def get_financial_status(user = Depends(get_current_user)):
+    employee = await db.employees.find_one({"_id": ObjectId(user["employee_id"])})
+    
+    if not employee:
+        raise HTTPException(status_code=404, detail="Employee not found")
+    
+    return {
+        "weekly_sarees_count": employee.get("weekly_sarees_count", 0),
+        "weekly_total_wage": round(employee.get("weekly_total_wage", 0), 2),
+        "remaining_loan": round(employee.get("remaining_loan", 0), 2),
+        "total_loan_given": round(employee.get("total_loan_given", 0), 2)
+    }
+
+# Admin - Employee Summary
+@app.get("/api/admin/employees/summary")
+async def get_employees_summary(user = Depends(get_admin_user)):
+    employees = await db.employees.find({"role": "Employee"}).to_list(None)
+    
+    summary = []
+    for emp in employees:
+        # Get assigned looms
+        assignments = await db.assignments.find({
+            "employee_id": str(emp["_id"]),
+            "removed_at": None
+        }).to_list(None)
+        
+        loom_names = []
+        for assignment in assignments:
+            loom = await db.looms.find_one({"_id": ObjectId(assignment["loom_id"])})
+            if loom:
+                loom_names.append(loom["loom_name"])
+        
+        summary.append({
+            "id": str(emp["_id"]),
+            "name": emp["name"],
+            "looms_assigned": ", ".join(loom_names) if loom_names else "None",
+            "weekly_sarees": emp.get("weekly_sarees_count", 0),
+            "weekly_wage": round(emp.get("weekly_total_wage", 0), 2),
+            "remaining_loan": round(emp.get("remaining_loan", 0), 2),
+            "total_loan_given": round(emp.get("total_loan_given", 0), 2)
+        })
+    
+    return {"employees": summary}
 
 @app.get("/api/health")
 async def health():

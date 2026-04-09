@@ -177,24 +177,33 @@ function LoginScreen({ onLoginSuccess }: { onLoginSuccess: (token: string, user:
 // Employee Home Screen
 function EmployeeHome({ user, token, onLogout }: { user: User; token: string; onLogout: () => void }) {
   const [status, setStatus] = useState<any>(null);
+  const [financial, setFinancial] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [actionLoading, setActionLoading] = useState(false);
   const [showProduction, setShowProduction] = useState(false);
 
   useEffect(() => {
-    fetchStatus();
+    fetchData();
   }, []);
 
-  const fetchStatus = async () => {
+  const fetchData = async () => {
     try {
-      const response = await fetch(`${API_URL}/api/attendance/status`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
+      const [statusRes, financialRes] = await Promise.all([
+        fetch(`${API_URL}/api/attendance/status`, {
+          headers: { Authorization: `Bearer ${token}` },
+        }),
+        fetch(`${API_URL}/api/employee/financial-status`, {
+          headers: { Authorization: `Bearer ${token}` },
+        })
+      ]);
 
-      const data = await response.json();
-      setStatus(data);
+      const statusData = await statusRes.json();
+      const financialData = await financialRes.json();
+      
+      setStatus(statusData);
+      setFinancial(financialData);
     } catch (error) {
-      console.error('Status fetch error:', error);
+      console.error('Data fetch error:', error);
     } finally {
       setLoading(false);
     }
@@ -212,7 +221,7 @@ function EmployeeHome({ user, token, onLogout }: { user: User; token: string; on
 
       if (response.ok) {
         Alert.alert('Success', data.message);
-        fetchStatus();
+        fetchData();
       } else {
         Alert.alert('Error', data.detail);
       }
@@ -235,7 +244,7 @@ function EmployeeHome({ user, token, onLogout }: { user: User; token: string; on
 
       if (response.ok) {
         Alert.alert('Success', `${data.message}\nDuration: ${data.duration_minutes} minutes`);
-        fetchStatus();
+        fetchData();
       } else {
         Alert.alert('Error', data.detail);
       }
@@ -260,7 +269,7 @@ function EmployeeHome({ user, token, onLogout }: { user: User; token: string; on
         token={token}
         onBack={() => {
           setShowProduction(false);
-          fetchStatus();
+          fetchData();
         }}
       />
     );
@@ -278,6 +287,25 @@ function EmployeeHome({ user, token, onLogout }: { user: User; token: string; on
             <Text style={styles.logoutText}>Logout</Text>
           </TouchableOpacity>
         </View>
+
+        {/* Weekly Stats Card */}
+        {financial && (
+          <View style={styles.card}>
+            <Text style={styles.cardTitle}>Weekly Summary</Text>
+            <View style={styles.statRow}>
+              <Text style={styles.statLabel}>Sarees Produced:</Text>
+              <Text style={styles.statValue}>{financial.weekly_sarees_count}</Text>
+            </View>
+            <View style={styles.statRow}>
+              <Text style={styles.statLabel}>Weekly Earnings:</Text>
+              <Text style={styles.statValueGreen}>₹{financial.weekly_total_wage}</Text>
+            </View>
+            <View style={styles.statRow}>
+              <Text style={styles.statLabel}>Loan Remaining:</Text>
+              <Text style={styles.statValueOrange}>₹{financial.remaining_loan}</Text>
+            </View>
+          </View>
+        )}
 
         {/* Status Card */}
         <View style={styles.card}>
@@ -493,7 +521,7 @@ function ProductionScreen({ token, onBack }: { token: string; onBack: () => void
 
 // Admin Dashboard
 function AdminDashboard({ user, token, onLogout }: { user: User; token: string; onLogout: () => void }) {
-  const [activeTab, setActiveTab] = useState<'employees' | 'looms' | 'assignments' | 'reports'>('employees');
+  const [activeTab, setActiveTab] = useState<'employees' | 'looms' | 'assignments' | 'reports' | 'wages'>('employees');
 
   return (
     <SafeAreaView style={styles.container}>
@@ -508,7 +536,7 @@ function AdminDashboard({ user, token, onLogout }: { user: User; token: string; 
       </View>
 
       {/* Tab Navigation */}
-      <View style={styles.tabContainer}>
+      <ScrollView horizontal style={styles.tabContainer} showsHorizontalScrollIndicator={false}>
         <TouchableOpacity
           style={[styles.tab, activeTab === 'employees' && styles.activeTab]}
           onPress={() => setActiveTab('employees')}
@@ -528,18 +556,25 @@ function AdminDashboard({ user, token, onLogout }: { user: User; token: string; 
           <Text style={[styles.tabText, activeTab === 'assignments' && styles.activeTabText]}>Assign</Text>
         </TouchableOpacity>
         <TouchableOpacity
+          style={[styles.tab, activeTab === 'wages' && styles.activeTab]}
+          onPress={() => setActiveTab('wages')}
+        >
+          <Text style={[styles.tabText, activeTab === 'wages' && styles.activeTabText]}>Wages</Text>
+        </TouchableOpacity>
+        <TouchableOpacity
           style={[styles.tab, activeTab === 'reports' && styles.activeTab]}
           onPress={() => setActiveTab('reports')}
         >
           <Text style={[styles.tabText, activeTab === 'reports' && styles.activeTabText]}>Reports</Text>
         </TouchableOpacity>
-      </View>
+      </ScrollView>
 
       {/* Tab Content */}
       <ScrollView style={styles.flexOne}>
         {activeTab === 'employees' && <EmployeesTab token={token} />}
         {activeTab === 'looms' && <LoomsTab token={token} />}
         {activeTab === 'assignments' && <AssignmentsTab token={token} />}
+        {activeTab === 'wages' && <WagesTab token={token} />}
         {activeTab === 'reports' && <ReportsTab token={token} />}
       </ScrollView>
     </SafeAreaView>
@@ -976,6 +1011,326 @@ function AssignmentsTab({ token }: { token: string }) {
   );
 }
 
+function WagesTab({ token }: { token: string }) {
+  const [employees, setEmployees] = useState<any[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [selectedEmployee, setSelectedEmployee] = useState<any>(null);
+  const [showSettleModal, setShowSettleModal] = useState(false);
+  const [showLoanModal, setShowLoanModal] = useState(false);
+  const [loanDeduction, setLoanDeduction] = useState('');
+  const [loanAmount, setLoanAmount] = useState('');
+  const [loanAction, setLoanAction] = useState<'give' | 'reduce'>('give');
+  const [processing, setProcessing] = useState(false);
+
+  useEffect(() => {
+    fetchEmployees();
+  }, []);
+
+  const fetchEmployees = async () => {
+    try {
+      const response = await fetch(`${API_URL}/api/admin/employees/summary`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await response.json();
+      setEmployees(data.employees);
+    } catch (error) {
+      Alert.alert('Error', 'Failed to fetch employee data');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleSettleWages = async () => {
+    if (!selectedEmployee) return;
+
+    const deduction = parseFloat(loanDeduction || '0');
+    if (deduction < 0) {
+      Alert.alert('Error', 'Deduction cannot be negative');
+      return;
+    }
+
+    if (deduction > selectedEmployee.remaining_loan) {
+      Alert.alert('Error', `Deduction cannot exceed remaining loan (₹${selectedEmployee.remaining_loan})`);
+      return;
+    }
+
+    if (deduction > selectedEmployee.weekly_wage) {
+      Alert.alert('Error', `Deduction cannot exceed weekly wage (₹${selectedEmployee.weekly_wage})`);
+      return;
+    }
+
+    setProcessing(true);
+
+    try {
+      const response = await fetch(`${API_URL}/api/admin/wages/settle`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          employee_id: selectedEmployee.id,
+          loan_deduction: deduction,
+        }),
+      });
+
+      const data = await response.json();
+
+      if (response.ok) {
+        Alert.alert(
+          'Success',
+          `Wages settled for ${selectedEmployee.name}\n\nTotal Sarees: ${data.total_sarees}\nTotal Wage: ₹${data.total_wage}\nLoan Deducted: ₹${data.loan_deduction}\nNet Payable: ₹${data.net_payable}\n\nRemaining Loan: ₹${data.new_remaining_loan}`
+        );
+        setShowSettleModal(false);
+        setSelectedEmployee(null);
+        setLoanDeduction('');
+        fetchEmployees();
+      } else {
+        Alert.alert('Error', data.detail);
+      }
+    } catch (error) {
+      Alert.alert('Error', 'Network error');
+    } finally {
+      setProcessing(false);
+    }
+  };
+
+  const handleLoanAction = async () => {
+    if (!selectedEmployee) return;
+
+    const amount = parseFloat(loanAmount || '0');
+    if (amount <= 0) {
+      Alert.alert('Error', 'Amount must be positive');
+      return;
+    }
+
+    if (loanAction === 'reduce' && amount > selectedEmployee.remaining_loan) {
+      Alert.alert('Error', `Cannot reduce more than remaining loan (₹${selectedEmployee.remaining_loan})`);
+      return;
+    }
+
+    setProcessing(true);
+
+    try {
+      const endpoint = loanAction === 'give' ? 'give' : 'reduce';
+      const response = await fetch(`${API_URL}/api/admin/loan/${endpoint}`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          employee_id: selectedEmployee.id,
+          amount,
+        }),
+      });
+
+      const data = await response.json();
+
+      if (response.ok) {
+        Alert.alert(
+          'Success',
+          `Loan ${loanAction === 'give' ? 'given' : 'reduced'} successfully\nAmount: ₹${amount}`
+        );
+        setShowLoanModal(false);
+        setSelectedEmployee(null);
+        setLoanAmount('');
+        fetchEmployees();
+      } else {
+        Alert.alert('Error', data.detail);
+      }
+    } catch (error) {
+      Alert.alert('Error', 'Network error');
+    } finally {
+      setProcessing(false);
+    }
+  };
+
+  if (loading) {
+    return <ActivityIndicator size="large" color="#2563eb" style={{ marginTop: 20 }} />;
+  }
+
+  return (
+    <View style={styles.tabContent}>
+      <Text style={styles.sectionTitle}>Wage Settlement & Loan Management</Text>
+
+      {employees.map((emp) => (
+        <View key={emp.id} style={styles.wageCard}>
+          <Text style={styles.employeeName}>{emp.name}</Text>
+          <Text style={styles.employeeInfo}>Looms: {emp.looms_assigned}</Text>
+          
+          <View style={styles.wageStatsRow}>
+            <View style={styles.wageStat}>
+              <Text style={styles.wageStatLabel}>Weekly Sarees</Text>
+              <Text style={styles.wageStatValue}>{emp.weekly_sarees}</Text>
+            </View>
+            <View style={styles.wageStat}>
+              <Text style={styles.wageStatLabel}>Weekly Wage</Text>
+              <Text style={styles.wageStatValueGreen}>₹{emp.weekly_wage}</Text>
+            </View>
+            <View style={styles.wageStat}>
+              <Text style={styles.wageStatLabel}>Loan Remaining</Text>
+              <Text style={styles.wageStatValueOrange}>₹{emp.remaining_loan}</Text>
+            </View>
+          </View>
+
+          <View style={styles.actionButtonsRow}>
+            <TouchableOpacity
+              style={[styles.settleButton, emp.weekly_sarees === 0 && styles.disabledButton]}
+              onPress={() => {
+                setSelectedEmployee(emp);
+                setShowSettleModal(true);
+              }}
+              disabled={emp.weekly_sarees === 0}
+            >
+              <Text style={styles.settleButtonText}>Settle Wages</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.loanGiveButton}
+              onPress={() => {
+                setSelectedEmployee(emp);
+                setLoanAction('give');
+                setShowLoanModal(true);
+              }}
+            >
+              <Text style={styles.loanButtonText}>Give Loan</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={[styles.loanReduceButton, emp.remaining_loan === 0 && styles.disabledButton]}
+              onPress={() => {
+                setSelectedEmployee(emp);
+                setLoanAction('reduce');
+                setShowLoanModal(true);
+              }}
+              disabled={emp.remaining_loan === 0}
+            >
+              <Text style={styles.loanButtonText}>Reduce Loan</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      ))}
+
+      {/* Settle Wages Modal */}
+      {showSettleModal && selectedEmployee && (
+        <View style={styles.modalOverlay}>
+          <View style={styles.modal}>
+            <Text style={styles.modalTitle}>Settle Wages - {selectedEmployee.name}</Text>
+            
+            <View style={styles.modalInfo}>
+              <Text style={styles.modalInfoText}>Total Sarees: {selectedEmployee.weekly_sarees}</Text>
+              <Text style={styles.modalInfoText}>Total Wage: ₹{selectedEmployee.weekly_wage}</Text>
+              <Text style={styles.modalInfoText}>Remaining Loan: ₹{selectedEmployee.remaining_loan}</Text>
+            </View>
+
+            <View style={styles.inputContainer}>
+              <Text style={styles.label}>Loan Deduction Amount (Optional)</Text>
+              <TextInput
+                style={styles.input}
+                value={loanDeduction}
+                onChangeText={setLoanDeduction}
+                keyboardType="numeric"
+                placeholder="0"
+                editable={!processing}
+              />
+              <Text style={styles.hint}>
+                Net Payable: ₹{(selectedEmployee.weekly_wage - parseFloat(loanDeduction || '0')).toFixed(2)}
+              </Text>
+            </View>
+
+            <View style={styles.modalButtons}>
+              <TouchableOpacity
+                style={[styles.modalButton, styles.cancelButton]}
+                onPress={() => {
+                  setShowSettleModal(false);
+                  setSelectedEmployee(null);
+                  setLoanDeduction('');
+                }}
+                disabled={processing}
+              >
+                <Text style={styles.modalButtonText}>Cancel</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.modalButton, styles.confirmButton, processing && styles.disabledButton]}
+                onPress={handleSettleWages}
+                disabled={processing}
+              >
+                {processing ? (
+                  <ActivityIndicator color="#fff" />
+                ) : (
+                  <Text style={styles.modalButtonText}>Settle</Text>
+                )}
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      )}
+
+      {/* Loan Action Modal */}
+      {showLoanModal && selectedEmployee && (
+        <View style={styles.modalOverlay}>
+          <View style={styles.modal}>
+            <Text style={styles.modalTitle}>
+              {loanAction === 'give' ? 'Give Loan' : 'Reduce Loan'} - {selectedEmployee.name}
+            </Text>
+            
+            <View style={styles.modalInfo}>
+              <Text style={styles.modalInfoText}>Total Loan Given: ₹{selectedEmployee.total_loan_given}</Text>
+              <Text style={styles.modalInfoText}>Remaining Loan: ₹{selectedEmployee.remaining_loan}</Text>
+            </View>
+
+            <View style={styles.inputContainer}>
+              <Text style={styles.label}>Amount</Text>
+              <TextInput
+                style={styles.input}
+                value={loanAmount}
+                onChangeText={setLoanAmount}
+                keyboardType="numeric"
+                placeholder="Enter amount"
+                editable={!processing}
+              />
+              {loanAction === 'give' && (
+                <Text style={styles.hint}>
+                  New total loan: ₹{(selectedEmployee.remaining_loan + parseFloat(loanAmount || '0')).toFixed(2)}
+                </Text>
+              )}
+              {loanAction === 'reduce' && (
+                <Text style={styles.hint}>
+                  Remaining after reduction: ₹{(selectedEmployee.remaining_loan - parseFloat(loanAmount || '0')).toFixed(2)}
+                </Text>
+              )}
+            </View>
+
+            <View style={styles.modalButtons}>
+              <TouchableOpacity
+                style={[styles.modalButton, styles.cancelButton]}
+                onPress={() => {
+                  setShowLoanModal(false);
+                  setSelectedEmployee(null);
+                  setLoanAmount('');
+                }}
+                disabled={processing}
+              >
+                <Text style={styles.modalButtonText}>Cancel</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.modalButton, styles.confirmButton, processing && styles.disabledButton]}
+                onPress={handleLoanAction}
+                disabled={processing}
+              >
+                {processing ? (
+                  <ActivityIndicator color="#fff" />
+                ) : (
+                  <Text style={styles.modalButtonText}>{loanAction === 'give' ? 'Give' : 'Reduce'}</Text>
+                )}
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      )}
+    </View>
+  );
+}
+
 function ReportsTab({ token }: { token: string }) {
   const [reportType, setReportType] = useState<'production' | 'attendance' | 'wages'>('production');
   const [data, setData] = useState<any[]>([]);
@@ -1053,9 +1408,9 @@ function ReportsTab({ token }: { token: string }) {
             <View key={index} style={styles.reportCard}>
               <Text style={styles.reportTitle}>{item.employee_name}</Text>
               <Text style={styles.reportText}>Date: {item.date}</Text>
-              <Text style={styles.reportText}>Base Wage: ₹{item.total_wage.toFixed(2)}</Text>
-              <Text style={styles.reportText}>Bonus: ₹{item.bonus.toFixed(2)}</Text>
-              <Text style={styles.reportWage}>Final Pay: ₹{item.final_pay.toFixed(2)}</Text>
+              <Text style={styles.reportText}>Base Wage: ₹{(item.total_wage || 0).toFixed(2)}</Text>
+              <Text style={styles.reportText}>Bonus: ₹{(item.bonus || 0).toFixed(2)}</Text>
+              <Text style={styles.reportWage}>Final Pay: ₹{(item.final_pay || 0).toFixed(2)}</Text>
             </View>
           ))}
         </View>
@@ -1441,6 +1796,190 @@ const styles = StyleSheet.create({
     fontSize: 16,
     fontWeight: 'bold',
     color: '#22c55e',
+    marginTop: 4,
+  },
+  statRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingVertical: 8,
+    borderBottomWidth: 1,
+    borderBottomColor: '#f1f5f9',
+  },
+  statLabel: {
+    fontSize: 14,
+    color: '#64748b',
+  },
+  statValue: {
+    fontSize: 16,
+    fontWeight: '600',
+    color: '#1e293b',
+  },
+  statValueGreen: {
+    fontSize: 16,
+    fontWeight: 'bold',
+    color: '#22c55e',
+  },
+  statValueOrange: {
+    fontSize: 16,
+    fontWeight: 'bold',
+    color: '#f97316',
+  },
+  sectionTitle: {
+    fontSize: 18,
+    fontWeight: 'bold',
+    color: '#1e293b',
+    marginBottom: 16,
+  },
+  wageCard: {
+    backgroundColor: '#fff',
+    borderRadius: 12,
+    padding: 16,
+    marginBottom: 16,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.1,
+    shadowRadius: 4,
+    elevation: 3,
+  },
+  employeeName: {
+    fontSize: 18,
+    fontWeight: 'bold',
+    color: '#1e293b',
+    marginBottom: 4,
+  },
+  employeeInfo: {
+    fontSize: 14,
+    color: '#64748b',
+    marginBottom: 12,
+  },
+  wageStatsRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    marginBottom: 16,
+    paddingBottom: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: '#e2e8f0',
+  },
+  wageStat: {
+    flex: 1,
+    alignItems: 'center',
+  },
+  wageStatLabel: {
+    fontSize: 12,
+    color: '#64748b',
+    marginBottom: 4,
+  },
+  wageStatValue: {
+    fontSize: 16,
+    fontWeight: 'bold',
+    color: '#1e293b',
+  },
+  wageStatValueGreen: {
+    fontSize: 16,
+    fontWeight: 'bold',
+    color: '#22c55e',
+  },
+  wageStatValueOrange: {
+    fontSize: 16,
+    fontWeight: 'bold',
+    color: '#f97316',
+  },
+  actionButtonsRow: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  settleButton: {
+    flex: 1,
+    backgroundColor: '#2563eb',
+    paddingVertical: 10,
+    borderRadius: 8,
+    alignItems: 'center',
+  },
+  settleButtonText: {
+    color: '#fff',
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  loanGiveButton: {
+    flex: 1,
+    backgroundColor: '#22c55e',
+    paddingVertical: 10,
+    borderRadius: 8,
+    alignItems: 'center',
+  },
+  loanReduceButton: {
+    flex: 1,
+    backgroundColor: '#f97316',
+    paddingVertical: 10,
+    borderRadius: 8,
+    alignItems: 'center',
+  },
+  loanButtonText: {
+    color: '#fff',
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  modalOverlay: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    backgroundColor: 'rgba(0, 0, 0, 0.5)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 20,
+  },
+  modal: {
+    backgroundColor: '#fff',
+    borderRadius: 12,
+    padding: 20,
+    width: '100%',
+    maxWidth: 400,
+  },
+  modalTitle: {
+    fontSize: 18,
+    fontWeight: 'bold',
+    color: '#1e293b',
+    marginBottom: 16,
+  },
+  modalInfo: {
+    backgroundColor: '#f8fafc',
+    padding: 12,
+    borderRadius: 8,
+    marginBottom: 16,
+  },
+  modalInfoText: {
+    fontSize: 14,
+    color: '#475569',
+    marginBottom: 4,
+  },
+  modalButtons: {
+    flexDirection: 'row',
+    gap: 12,
+    marginTop: 16,
+  },
+  modalButton: {
+    flex: 1,
+    paddingVertical: 12,
+    borderRadius: 8,
+    alignItems: 'center',
+  },
+  cancelButton: {
+    backgroundColor: '#94a3b8',
+  },
+  confirmButton: {
+    backgroundColor: '#2563eb',
+  },
+  modalButtonText: {
+    color: '#fff',
+    fontSize: 16,
+    fontWeight: '600',
+  },
+  hint: {
+    fontSize: 12,
+    color: '#64748b',
     marginTop: 4,
   },
 });

@@ -213,6 +213,18 @@ backend:
           agent: "testing"
           comment: "All business rules enforced correctly: Cannot check in twice without checkout, cannot submit production without completed session, cannot submit production twice same day, wage calculations accurate."
 
+  - task: "Weekly Wage and Loan Management System"
+    implemented: true
+    working: true
+    file: "server.py"
+    stuck_count: 0
+    priority: "high"
+    needs_retesting: false
+    status_history:
+        - working: true
+          agent: "testing"
+          comment: "NEW endpoints tested successfully: GET /api/admin/employees/summary returns employees with weekly_sarees, weekly_wage, remaining_loan fields. GET /api/employee/financial-status returns weekly_sarees_count, weekly_total_wage, remaining_loan. POST /api/admin/loan/give adds loans correctly. POST /api/admin/wages/settle settles wages with loan deduction and resets weekly counters. POST /api/admin/loan/reduce reduces loans manually. All validation working: prevents reducing more than remaining loan, prevents settling with 0 production, prevents duplicate production same day. Business logic correct: weekly counters reset after settlement but production still blocked for same day to prevent double-counting."
+
 frontend:
   - task: "Frontend Integration"
     implemented: false
@@ -234,7 +246,7 @@ metadata:
 
 test_plan:
   current_focus:
-    - "All backend APIs tested and verified"
+    - "Weekly Wage and Loan Management System testing completed"
   stuck_tasks: []
   test_all: true
   test_priority: "high_first"
@@ -242,3 +254,5 @@ test_plan:
 agent_communication:
     - agent: "testing"
       message: "Comprehensive backend API testing completed successfully. All 11 test scenarios passed including authentication, CRUD operations, business logic validation, and reporting. The powerloom factory tracking system backend is fully functional with proper error handling and data validation. Wage calculations are accurate: (10 sarees * 150 rate) + (5 sarees * 100 rate) = 2000 base wage, plus 100 bonus = 2100 final pay. All validation rules working correctly including preventing duplicate check-ins, requiring check-out before production entry, and preventing duplicate production submissions."
+    - agent: "testing"
+      message: "NEW Weekly Wage and Loan Management System testing completed successfully. All 12 test scenarios passed including: 1) Admin/Employee authentication, 2) NEW GET /api/admin/employees/summary endpoint working correctly, 3) NEW GET /api/employee/financial-status endpoint working correctly, 4) Production submission incrementing weekly counters, 5) NEW POST /api/admin/loan/give endpoint working correctly, 6) NEW POST /api/admin/wages/settle endpoint working correctly with loan deduction and weekly counter reset, 7) NEW POST /api/admin/loan/reduce endpoint working correctly, 8) All validation scenarios working: prevents reducing more than remaining loan, prevents settling with 0 production, correctly handles edge case where weekly counters reset after settlement but production still blocked for same day. Business logic is sound and prevents double-counting. All NEW endpoints are fully functional."
