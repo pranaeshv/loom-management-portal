@@ -641,15 +641,16 @@ function AdminDashboard({ user, token, onLogout }: { user: User; token: string; 
       </ScrollView>
 
       {/* Tab Content */}
-      <View style={styles.flexOne}>
-        <ScrollView style={styles.flexOne} contentContainerStyle={styles.tabContent}>
-          {activeTab === 'employees' && <EmployeesTab token={token} />}
-          {activeTab === 'looms' && <LoomsTab token={token} />}
-          {activeTab === 'assignments' && <AssignmentsTab token={token} />}
-          {activeTab === 'wages' && <WagesTab token={token} />}
-          {activeTab === 'analytics' && <AnalyticsTab token={token} />}
-        </ScrollView>
-      </View>
+      <ScrollView 
+        style={styles.flexOne}
+        contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 16, paddingBottom: 16 }}
+      >
+        {activeTab === 'employees' && <EmployeesTab token={token} />}
+        {activeTab === 'looms' && <LoomsTab token={token} />}
+        {activeTab === 'assignments' && <AssignmentsTab token={token} />}
+        {activeTab === 'wages' && <WagesTab token={token} />}
+        {activeTab === 'analytics' && <AnalyticsTab token={token} />}
+      </ScrollView>
     </SafeAreaView>
   );
 }
@@ -735,7 +736,7 @@ function EmployeesTab({ token }: { token: string }) {
   }
 
   return (
-    <View style={styles.tabContent}>
+    <View>
       <TouchableOpacity style={styles.addButton} onPress={() => setShowForm(!showForm)}>
         <Text style={styles.addButtonText}>{showForm ? '✕ Cancel' : '+ Add Employee'}</Text>
       </TouchableOpacity>
@@ -881,7 +882,7 @@ function LoomsTab({ token }: { token: string }) {
   }
 
   return (
-    <View style={styles.tabContent}>
+    <View>
       <TouchableOpacity style={styles.addButton} onPress={() => setShowForm(!showForm)}>
         <Text style={styles.addButtonText}>{showForm ? '✕ Cancel' : '+ Add Loom'}</Text>
       </TouchableOpacity>
@@ -1028,7 +1029,7 @@ function AssignmentsTab({ token }: { token: string }) {
   }
 
   return (
-    <View style={styles.tabContent}>
+    <View>
       <TouchableOpacity style={styles.addButton} onPress={() => setShowForm(!showForm)}>
         <Text style={styles.addButtonText}>{showForm ? '✕ Cancel' : '+ Assign Loom'}</Text>
       </TouchableOpacity>
@@ -1224,7 +1225,7 @@ function WagesTab({ token }: { token: string }) {
   }
 
   return (
-    <View style={styles.tabContent}>
+    <View>
       <Text style={styles.sectionTitle}>Wage Settlement & Loan Management</Text>
 
       {employees.map((emp) => (
@@ -1724,7 +1725,7 @@ function ReportsTab({ token }: { token: string }) {
   }, [reportType]);
 
   return (
-    <View style={styles.tabContent}>
+    <View>
       <View style={styles.reportTypeButtons}>
         <TouchableOpacity
           style={[styles.reportTypeButton, reportType === 'production' && styles.reportTypeButtonActive]}
