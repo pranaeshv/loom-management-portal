@@ -288,26 +288,7 @@ function EmployeeHome({ user, token, onLogout }: { user: User; token: string; on
           </TouchableOpacity>
         </View>
 
-        {/* Weekly Stats Card */}
-        {financial && (
-          <View style={styles.card}>
-            <Text style={styles.cardTitle}>Weekly Summary</Text>
-            <View style={styles.statRow}>
-              <Text style={styles.statLabel}>Sarees Produced:</Text>
-              <Text style={styles.statValue}>{financial.weekly_sarees_count}</Text>
-            </View>
-            <View style={styles.statRow}>
-              <Text style={styles.statLabel}>Weekly Earnings:</Text>
-              <Text style={styles.statValueGreen}>₹{financial.weekly_total_wage}</Text>
-            </View>
-            <View style={styles.statRow}>
-              <Text style={styles.statLabel}>Loan Remaining:</Text>
-              <Text style={styles.statValueOrange}>₹{financial.remaining_loan}</Text>
-            </View>
-          </View>
-        )}
-
-        {/* Status Card */}
+        {/* Current Status Card */}
         <View style={styles.card}>
           <Text style={styles.cardTitle}>Current Status</Text>
           <View style={styles.statusBadge}>
@@ -344,24 +325,49 @@ function EmployeeHome({ user, token, onLogout }: { user: User; token: string; on
           >
             <Text style={styles.actionButtonText}>CHECK OUT</Text>
           </TouchableOpacity>
+
+          <TouchableOpacity
+            style={[
+              styles.productionButton,
+              !status?.can_submit_production && styles.disabledButton,
+            ]}
+            onPress={() => setShowProduction(true)}
+            disabled={!status?.can_submit_production}
+          >
+            <Text style={styles.productionButtonText}>
+              {status?.production_submitted ? 'UPDATE PRODUCTION' : 'SUBMIT PRODUCTION'}
+            </Text>
+            {!status?.can_submit_production && (
+              <Text style={styles.productionHint}>Complete at least one check-out first</Text>
+            )}
+          </TouchableOpacity>
         </View>
 
-        {/* Production Entry Button */}
-        <TouchableOpacity
-          style={[
-            styles.productionButton,
-            (!status?.production_allowed || status?.production_submitted) && styles.disabledButton,
-          ]}
-          onPress={() => setShowProduction(true)}
-          disabled={!status?.production_allowed || status?.production_submitted}
-        >
-          <Text style={styles.productionButtonText}>
-            {status?.production_submitted ? 'PRODUCTION SUBMITTED' : 'ENTER PRODUCTION'}
-          </Text>
-          {!status?.production_allowed && (
-            <Text style={styles.productionHint}>Complete at least one check-out first</Text>
-          )}
-        </TouchableOpacity>
+        {/* Weekly Summary Card */}
+        {financial && (
+          <View style={styles.card}>
+            <Text style={styles.cardTitle}>Weekly Summary</Text>
+            <View style={styles.statRow}>
+              <Text style={styles.statLabel}>Sarees Produced:</Text>
+              <Text style={styles.statValue}>{financial.weekly_sarees_count}</Text>
+            </View>
+            <View style={styles.statRow}>
+              <Text style={styles.statLabel}>Weekly Earnings:</Text>
+              <Text style={styles.statValueGreen}>₹{financial.weekly_total_wage}</Text>
+            </View>
+          </View>
+        )}
+
+        {/* Loan Card (Separate, Lower Priority) */}
+        {financial && financial.remaining_loan > 0 && (
+          <View style={styles.loanCard}>
+            <Text style={styles.loanCardTitle}>Loan Information</Text>
+            <View style={styles.statRow}>
+              <Text style={styles.loanLabel}>Remaining Loan:</Text>
+              <Text style={styles.loanValue}>₹{financial.remaining_loan}</Text>
+            </View>
+          </View>
+        )}
 
         {/* Sessions */}
         {status?.sessions && status.sessions.length > 0 && (
@@ -2005,5 +2011,33 @@ const styles = StyleSheet.create({
     fontSize: 12,
     color: '#64748b',
     marginTop: 4,
+  },
+  loanCard: {
+    backgroundColor: '#fff9e6',
+    borderRadius: 12,
+    padding: 16,
+    marginBottom: 16,
+    borderLeftWidth: 4,
+    borderLeftColor: '#f97316',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.05,
+    shadowRadius: 2,
+    elevation: 1,
+  },
+  loanCardTitle: {
+    fontSize: 15,
+    fontWeight: '600',
+    color: '#92400e',
+    marginBottom: 12,
+  },
+  loanLabel: {
+    fontSize: 13,
+    color: '#78350f',
+  },
+  loanValue: {
+    fontSize: 15,
+    fontWeight: 'bold',
+    color: '#f97316',
   },
 });

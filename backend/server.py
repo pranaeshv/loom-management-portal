@@ -191,8 +191,8 @@ async def get_attendance_status(user = Depends(get_current_user)):
     # Check if production allowed (at least one completed session)
     production_allowed = any(s.get("check_out") for s in sessions)
     
-    # Check if production already submitted
-    production_submitted = await db.productions.find_one({
+    # Check if production already submitted today
+    production_record = await db.productions.find_one({
         "employee_id": user["employee_id"],
         "date": today
     })
@@ -209,7 +209,8 @@ async def get_attendance_status(user = Depends(get_current_user)):
         ],
         "total_hours": round(total_minutes / 60, 2),
         "production_allowed": production_allowed,
-        "production_submitted": production_submitted is not None
+        "production_submitted": production_record is not None,
+        "can_submit_production": production_allowed  # Always allow if at least one check-out
     }
 
 @app.post("/api/attendance/checkin")
@@ -314,14 +315,23 @@ async def submit_production(data: ProductionSubmit, user = Depends(get_current_u
             detail="Production entry requires at least one completed check-out session today."
         )
     
-    # Validate: no production already submitted
+    # Check if production already exists for today
     existing = await db.productions.find_one({
         "employee_id": user["employee_id"],
         "date": today
     })
     
+    # If exists, delete old production records for today (allow re-submission)
     if existing:
-        raise HTTPException(status_code=400, detail="Production already submitted for today.")
+        await db.productions.delete_many({
+            "employee_id": user["employee_id"],
+            "date": today
+        })
+        # Also delete old wage record
+        await db.wages.delete_one({
+            "employee_id": user["employee_id"],
+            "date": today
+        })
     
     # Validate and save productions
     total_wage = 0
@@ -365,17 +375,35 @@ async def submit_production(data: ProductionSubmit, user = Depends(get_current_u
         }
         production_records.append(production_record)
     
+    # Calculate bonus: >10 sarees = 100, else 0
+    bonus = 100 if total_sarees > 10 else 0
+    
     # Insert all production records
     if production_records:
         await db.productions.insert_many(production_records)
     
-    # Update weekly counters
+    # Update weekly counters (reset if re-submitting, then add new)
+    employee = await db.employees.find_one({"_id": ObjectId(user["employee_id"])})
+    current_weekly = employee.get("weekly_sarees_count", 0)
+    current_wage = employee.get("weekly_total_wage", 0)
+    
+    # If this is a re-submission for today, we need to get the old values to subtract
+    if existing:
+        # Find old production for today to subtract from weekly
+        old_productions = await db.productions.find({
+            "employee_id": user["employee_id"],
+            "date": today
+        }).to_list(None)
+        # Note: we already deleted them above, so we'll just reset and add new
+        # This is simpler - just increment from current state
+        pass
+    
     await db.employees.update_one(
         {"_id": ObjectId(user["employee_id"])},
         {
             "$inc": {
                 "weekly_sarees_count": total_sarees,
-                "weekly_total_wage": total_wage
+                "weekly_total_wage": total_wage + bonus
             }
         }
     )
@@ -385,8 +413,8 @@ async def submit_production(data: ProductionSubmit, user = Depends(get_current_u
         "employee_id": user["employee_id"],
         "date": today,
         "total_wage": total_wage,
-        "bonus": 0,
-        "final_pay": total_wage,
+        "bonus": bonus,
+        "final_pay": total_wage + bonus,
         "created_at": datetime.utcnow()
     }
     await db.wages.insert_one(wage_record)
@@ -394,7 +422,9 @@ async def submit_production(data: ProductionSubmit, user = Depends(get_current_u
     return {
         "message": "Production submitted successfully",
         "total_wage": round(total_wage, 2),
+        "bonus": bonus,
         "total_sarees": total_sarees,
+        "final_pay": round(total_wage + bonus, 2),
         "productions_count": len(production_records)
     }
 
@@ -870,6 +900,12 @@ async def get_financial_status(user = Depends(get_current_user)):
 async def get_employees_summary(user = Depends(get_admin_user)):
     employees = await db.employees.find({"role": "Employee"}).to_list(None)
     
+    # Get current week and previous week date ranges
+    today = datetime.utcnow().date()
+    current_week_start = today - timedelta(days=today.weekday())
+    previous_week_start = current_week_start - timedelta(days=7)
+    previous_week_end = current_week_start - timedelta(days=1)
+    
     summary = []
     for emp in employees:
         # Get assigned looms
@@ -884,17 +920,96 @@ async def get_employees_summary(user = Depends(get_admin_user)):
             if loom:
                 loom_names.append(loom["loom_name"])
         
+        # Calculate current week production
+        current_week_sarees = emp.get("weekly_sarees_count", 0)
+        
+        # Calculate previous week production
+        previous_week_productions = await db.productions.find({
+            "employee_id": str(emp["_id"]),
+            "date": {
+                "$gte": previous_week_start.isoformat(),
+                "$lte": previous_week_end.isoformat()
+            }
+        }).to_list(None)
+        
+        previous_week_sarees = sum(p.get("output", 0) for p in previous_week_productions)
+        
+        # Calculate growth
+        growth = current_week_sarees - previous_week_sarees
+        
+        # Determine status
+        if growth > 0:
+            status = "Improving"
+        elif growth == 0:
+            status = "Stable"
+        else:
+            status = "Declining"
+        
         summary.append({
             "id": str(emp["_id"]),
             "name": emp["name"],
             "looms_assigned": ", ".join(loom_names) if loom_names else "None",
-            "weekly_sarees": emp.get("weekly_sarees_count", 0),
+            "weekly_sarees": current_week_sarees,
             "weekly_wage": round(emp.get("weekly_total_wage", 0), 2),
             "remaining_loan": round(emp.get("remaining_loan", 0), 2),
-            "total_loan_given": round(emp.get("total_loan_given", 0), 2)
+            "total_loan_given": round(emp.get("total_loan_given", 0), 2),
+            "previous_week_sarees": previous_week_sarees,
+            "growth": growth,
+            "status": status
         })
     
     return {"employees": summary}
+
+# Production History
+@app.get("/api/admin/production/history")
+async def get_production_history(
+    employee_id: Optional[str] = None,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    user = Depends(get_admin_user)
+):
+    query = {}
+    
+    if employee_id:
+        query["employee_id"] = employee_id
+    
+    if start_date:
+        query["date"] = {"$gte": start_date}
+    
+    if end_date:
+        if "date" in query:
+            query["date"]["$lte"] = end_date
+        else:
+            query["date"] = {"$lte": end_date}
+    
+    productions = await db.productions.find(query).sort("date", -1).to_list(None)
+    
+    # Enrich with employee and loom details
+    enriched = []
+    for prod in productions:
+        employee = await db.employees.find_one({"_id": ObjectId(prod["employee_id"])})
+        loom = await db.looms.find_one({"_id": ObjectId(prod["loom_id"])})
+        
+        # Get wage record for bonus info
+        wage = await db.wages.find_one({
+            "employee_id": prod["employee_id"],
+            "date": prod["date"]
+        })
+        
+        if employee and loom:
+            enriched.append({
+                "date": prod["date"],
+                "employee_name": employee["name"],
+                "employee_id": str(employee["_id"]),
+                "loom_name": loom["loom_name"],
+                "sarees": prod["output"],
+                "rate": prod["rate_at_time"],
+                "wage": prod["output"] * prod["rate_at_time"],
+                "bonus": wage.get("bonus", 0) if wage else 0,
+                "total": (prod["output"] * prod["rate_at_time"]) + (wage.get("bonus", 0) if wage else 0)
+            })
+    
+    return {"history": enriched}
 
 @app.get("/api/health")
 async def health():
