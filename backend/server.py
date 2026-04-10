@@ -1,11 +1,14 @@
-from fastapi import FastAPI, HTTPException, Depends, status
+from fastapi import FastAPI, HTTPException, Depends, status, Request
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from motor.motor_asyncio import AsyncIOMotorClient
 from pydantic import BaseModel, Field
-from typing import Optional, List
+from typing import Optional, List, Literal, Any
 from datetime import datetime, timedelta, date
 from bson import ObjectId
+from pymongo import ASCENDING
+from pymongo.errors import DuplicateKeyError
 import jwt
 import bcrypt
 import os
@@ -32,64 +35,69 @@ db = client.powerloom_factory
 # JWT Config
 JWT_SECRET = os.getenv("JWT_SECRET", "your-secret-key-change-in-production")
 JWT_ALGORITHM = "HS256"
+ALLOW_DEFAULT_JWT_INSECURE = os.getenv("ALLOW_DEFAULT_JWT_INSECURE", "false").lower() == "true"
 
 security = HTTPBearer()
 
 # Pydantic Models
 class EmployeeCreate(BaseModel):
-    name: str
-    login_id: str
-    password: str
-    role: str = "Employee"  # Admin or Employee
+    name: str = Field(..., min_length=2, max_length=100)
+    login_id: str = Field(..., min_length=3, max_length=50)
+    password: str = Field(..., min_length=6, max_length=128)
+    role: Literal["Admin", "Employee"] = "Employee"
 
 class EmployeeLogin(BaseModel):
-    login_id: str
-    password: str
+    login_id: str = Field(..., min_length=3, max_length=50)
+    password: str = Field(..., min_length=1, max_length=128)
 
 class LoomCreate(BaseModel):
-    loom_name: str
-    type: str
-    rate_per_saree: float
+    loom_name: str = Field(..., min_length=1, max_length=100)
+    type: str = Field(..., min_length=1, max_length=50)
+    rate_per_saree: float = Field(..., gt=0)
 
 class LoomUpdate(BaseModel):
-    loom_name: Optional[str] = None
-    type: Optional[str] = None
-    rate_per_saree: Optional[float] = None
+    loom_name: Optional[str] = Field(None, min_length=1, max_length=100)
+    type: Optional[str] = Field(None, min_length=1, max_length=50)
+    rate_per_saree: Optional[float] = Field(None, gt=0)
 
 class AssignmentCreate(BaseModel):
-    employee_id: str
-    loom_id: str
+    employee_id: str = Field(..., min_length=12, max_length=50)
+    loom_id: str = Field(..., min_length=12, max_length=50)
+
+class ProductionItem(BaseModel):
+    loom_id: str = Field(..., min_length=12, max_length=50)
+    output: int = Field(..., gt=0)
 
 class ProductionSubmit(BaseModel):
-    productions: List[dict]  # [{"loom_id": "xxx", "output": 10, "selling_price_per_saree": 200}]
+    productions: List[ProductionItem] = Field(..., min_length=1)
 
 class BonusAdd(BaseModel):
-    employee_id: str
-    date: str
-    bonus: float
+    employee_id: str = Field(..., min_length=12, max_length=50)
+    date: str = Field(..., min_length=10, max_length=10)
+    bonus: float = Field(..., gt=0)
 
 class LoanGive(BaseModel):
-    employee_id: str
-    amount: float
+    employee_id: str = Field(..., min_length=12, max_length=50)
+    amount: float = Field(..., gt=0)
 
 class LoanReduce(BaseModel):
-    employee_id: str
-    amount: float
+    employee_id: str = Field(..., min_length=12, max_length=50)
+    amount: float = Field(..., gt=0)
 
 class WageSettle(BaseModel):
-    employee_id: str
-    loan_deduction: float
+    employee_id: str = Field(..., min_length=12, max_length=50)
+    loan_deduction: float = Field(..., ge=0)
 
 class ExpenseCreate(BaseModel):
-    amount: float
-    type: str  # spares, mechanic, maintenance, other
-    description: str
-    date: str
+    amount: float = Field(..., gt=0)
+    type: str = Field(..., min_length=1, max_length=50)  # spares, mechanic, maintenance, other
+    description: str = Field(..., min_length=1, max_length=300)
+    date: str = Field(..., min_length=10, max_length=10)
 
 class ExpenseUpdate(BaseModel):
-    amount: Optional[float] = None
-    type: Optional[str] = None
-    description: Optional[str] = None
+    amount: Optional[float] = Field(None, gt=0)
+    type: Optional[str] = Field(None, min_length=1, max_length=50)
+    description: Optional[str] = Field(None, min_length=1, max_length=300)
 
 # Helper Functions
 def hash_password(password: str) -> str:
@@ -105,6 +113,42 @@ def create_token(employee_id: str, role: str) -> str:
         "exp": datetime.utcnow() + timedelta(days=7)
     }
     return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGORITHM)
+
+def parse_object_id(value: str, field_name: str = "id") -> ObjectId:
+    try:
+        return ObjectId(value)
+    except Exception:
+        raise HTTPException(status_code=400, detail=f"Invalid {field_name}")
+
+async def get_idempotent_response(request: Request, user_id: str):
+    key = request.headers.get("X-Idempotency-Key")
+    if not key:
+        return None, None
+    existing = await db.idempotency_keys.find_one({
+        "user_id": user_id,
+        "path": request.url.path,
+        "key": key
+    })
+    if existing:
+        return JSONResponse(status_code=existing["status_code"], content=existing["response"]), key
+    return None, key
+
+async def save_idempotent_response(key: Optional[str], user_id: str, path: str, status_code: int, response: Any):
+    if not key:
+        return
+    doc = {
+        "user_id": user_id,
+        "path": path,
+        "key": key,
+        "status_code": status_code,
+        "response": response,
+        "created_at": datetime.utcnow()
+    }
+    try:
+        await db.idempotency_keys.insert_one(doc)
+    except DuplicateKeyError:
+        # Another request with the same idempotency key won the race.
+        return
 
 async def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(security)):
     try:
@@ -124,22 +168,52 @@ async def get_admin_user(user = Depends(get_current_user)):
 # Seed Admin on Startup
 @app.on_event("startup")
 async def startup_event():
-    # Check if admin exists
-    admin = await db.employees.find_one({"login_id": "admin"})
-    if not admin:
-        admin_data = {
-            "name": "Administrator",
-            "login_id": "admin",
-            "password": hash_password("admin123"),
-            "role": "Admin",
-            "created_at": datetime.utcnow(),
-            "weekly_sarees_count": 0,
-            "weekly_total_wage": 0.0,
-            "total_loan_given": 0.0,
-            "remaining_loan": 0.0
-        }
-        await db.employees.insert_one(admin_data)
-        print("✅ Default admin created (admin/admin123)")
+    if JWT_SECRET == "your-secret-key-change-in-production" and not ALLOW_DEFAULT_JWT_INSECURE:
+        raise RuntimeError("JWT_SECRET is not configured. Set a strong JWT_SECRET in environment.")
+
+    # Core indexes to protect data consistency and query performance
+    await db.employees.create_index([("login_id", ASCENDING)], unique=True, name="uniq_employee_login_id")
+    await db.looms.create_index([("loom_name", ASCENDING)], unique=True, name="uniq_loom_name")
+    await db.attendance_sessions.create_index([("employee_id", ASCENDING), ("date", ASCENDING)], name="idx_attendance_employee_date")
+    await db.attendance_sessions.create_index(
+        [("employee_id", ASCENDING), ("date", ASCENDING)],
+        unique=True,
+        partialFilterExpression={"check_out": None},
+        name="uniq_open_attendance_per_day"
+    )
+    await db.productions.create_index([("employee_id", ASCENDING), ("date", ASCENDING)], unique=True, name="uniq_production_employee_day")
+    await db.wages.create_index([("employee_id", ASCENDING), ("date", ASCENDING)], unique=True, name="uniq_wage_employee_day")
+    await db.assignments.create_index([("employee_id", ASCENDING), ("loom_id", ASCENDING), ("removed_at", ASCENDING)], name="idx_assignment_active_lookup")
+    await db.loan_transactions.create_index([("employee_id", ASCENDING), ("timestamp", ASCENDING)], name="idx_loan_employee_timestamp")
+    await db.idempotency_keys.create_index(
+        [("user_id", ASCENDING), ("path", ASCENDING), ("key", ASCENDING)],
+        unique=True,
+        name="uniq_idempotency_user_path_key"
+    )
+    await db.idempotency_keys.create_index(
+        [("created_at", ASCENDING)],
+        expireAfterSeconds=7 * 24 * 60 * 60,
+        name="ttl_idempotency_created_at"
+    )
+
+    # Optional one-time bootstrap admin via env only (no hardcoded default password)
+    bootstrap_login = os.getenv("BOOTSTRAP_ADMIN_LOGIN")
+    bootstrap_password = os.getenv("BOOTSTRAP_ADMIN_PASSWORD")
+    if bootstrap_login and bootstrap_password:
+        admin = await db.employees.find_one({"login_id": bootstrap_login})
+        if not admin:
+            admin_data = {
+                "name": "Administrator",
+                "login_id": bootstrap_login.strip(),
+                "password": hash_password(bootstrap_password),
+                "role": "Admin",
+                "created_at": datetime.utcnow(),
+                "weekly_sarees_count": 0,
+                "weekly_total_wage": 0.0,
+                "total_loan_given": 0.0,
+                "remaining_loan": 0.0
+            }
+            await db.employees.insert_one(admin_data)
     
     # Initialize weekly counters for existing employees
     await db.employees.update_many(
@@ -221,11 +295,14 @@ async def get_attendance_status(user = Depends(get_current_user)):
         "total_hours": round(total_minutes / 60, 2),
         "production_allowed": production_allowed,
         "production_submitted": production_record is not None,
-        "can_submit_production": production_allowed  # Always allow if at least one check-out
+        "can_submit_production": production_allowed and production_record is None
     }
 
 @app.post("/api/attendance/checkin")
-async def check_in(user = Depends(get_current_user)):
+async def check_in(request: Request, user = Depends(get_current_user)):
+    idem_response, idem_key = await get_idempotent_response(request, user["employee_id"])
+    if idem_response:
+        return idem_response
     today = date.today().isoformat()
     
     # Check for open session
@@ -246,16 +323,24 @@ async def check_in(user = Depends(get_current_user)):
         "check_out": None
     }
     
-    result = await db.attendance_sessions.insert_one(session)
+    try:
+        result = await db.attendance_sessions.insert_one(session)
+    except DuplicateKeyError:
+        raise HTTPException(status_code=409, detail="Already checked in. Please check out first.")
     
-    return {
+    response = {
         "message": "Checked in successfully",
         "session_id": str(result.inserted_id),
         "check_in_time": session["check_in"]
     }
+    await save_idempotent_response(idem_key, user["employee_id"], request.url.path, 200, response)
+    return response
 
 @app.post("/api/attendance/checkout")
-async def check_out(user = Depends(get_current_user)):
+async def check_out(request: Request, user = Depends(get_current_user)):
+    idem_response, idem_key = await get_idempotent_response(request, user["employee_id"])
+    if idem_response:
+        return idem_response
     today = date.today().isoformat()
     
     # Find open session
@@ -280,11 +365,13 @@ async def check_out(user = Depends(get_current_user)):
     check_out = datetime.fromisoformat(check_out_time)
     duration_minutes = (check_out - check_in).total_seconds() / 60
     
-    return {
+    response = {
         "message": "Checked out successfully",
         "check_out_time": check_out_time,
         "duration_minutes": round(duration_minutes, 2)
     }
+    await save_idempotent_response(idem_key, user["employee_id"], request.url.path, 200, response)
+    return response
 
 # Production Endpoints
 @app.get("/api/production/assigned-looms")
@@ -310,7 +397,10 @@ async def get_assigned_looms(user = Depends(get_current_user)):
     return {"looms": looms}
 
 @app.post("/api/production/submit")
-async def submit_production(data: ProductionSubmit, user = Depends(get_current_user)):
+async def submit_production(data: ProductionSubmit, request: Request, user = Depends(get_current_user)):
+    idem_response, idem_key = await get_idempotent_response(request, user["employee_id"])
+    if idem_response:
+        return idem_response
     today = date.today().isoformat()
     
     # Validate: at least one completed check-out session
@@ -326,42 +416,36 @@ async def submit_production(data: ProductionSubmit, user = Depends(get_current_u
             detail="Production entry requires at least one completed check-out session today."
         )
     
-    # Check if production already exists for today
+    # Block duplicate submission for the same employee/day
     existing = await db.productions.find_one({
         "employee_id": user["employee_id"],
         "date": today
     })
-    
-    # If exists, delete old production records for today (allow re-submission)
     if existing:
-        await db.productions.delete_many({
-            "employee_id": user["employee_id"],
-            "date": today
-        })
-        # Also delete old wage record
-        await db.wages.delete_one({
-            "employee_id": user["employee_id"],
-            "date": today
-        })
+        raise HTTPException(status_code=409, detail="Production already submitted for today.")
     
     # Validate and save productions
     total_wage = 0
     total_sarees = 0
     production_records = []
     
+    seen_looms = set()
     for prod in data.productions:
-        if prod["output"] <= 0:
+        if prod.output <= 0:
             raise HTTPException(status_code=400, detail="Output must be a positive number.")
+        if prod.loom_id in seen_looms:
+            raise HTTPException(status_code=400, detail="Duplicate loom entries are not allowed.")
+        seen_looms.add(prod.loom_id)
         
         # Get loom to fetch current rate
-        loom = await db.looms.find_one({"_id": ObjectId(prod["loom_id"])})
+        loom = await db.looms.find_one({"_id": parse_object_id(prod.loom_id, "loom_id")})
         if not loom:
-            raise HTTPException(status_code=404, detail=f"Loom not found: {prod['loom_id']}")
+            raise HTTPException(status_code=404, detail=f"Loom not found: {prod.loom_id}")
         
         # Verify assignment
         assignment = await db.assignments.find_one({
             "employee_id": user["employee_id"],
-            "loom_id": prod["loom_id"],
+            "loom_id": prod.loom_id,
             "removed_at": None
         })
         
@@ -372,15 +456,15 @@ async def submit_production(data: ProductionSubmit, user = Depends(get_current_u
             )
         
         rate = loom["rate_per_saree"]
-        wage = prod["output"] * rate
+        wage = prod.output * rate
         total_wage += wage
-        total_sarees += prod["output"]
+        total_sarees += prod.output
         
         production_record = {
             "employee_id": user["employee_id"],
-            "loom_id": prod["loom_id"],
+            "loom_id": prod.loom_id,
             "date": today,
-            "output": prod["output"],
+            "output": prod.output,
             "rate_at_time": rate,
             "created_at": datetime.utcnow()
         }
@@ -389,7 +473,7 @@ async def submit_production(data: ProductionSubmit, user = Depends(get_current_u
     # Calculate bonus: If ANY loom has sarees > 10, bonus = 100, else 0
     bonus = 0
     for prod in data.productions:
-        if prod["output"] > 10:
+        if prod.output > 10:
             bonus = 100
             break  # Found at least one loom with >10, apply bonus
     
@@ -397,24 +481,8 @@ async def submit_production(data: ProductionSubmit, user = Depends(get_current_u
     if production_records:
         await db.productions.insert_many(production_records)
     
-    # Update weekly counters (reset if re-submitting, then add new)
-    employee = await db.employees.find_one({"_id": ObjectId(user["employee_id"])})
-    current_weekly = employee.get("weekly_sarees_count", 0)
-    current_wage = employee.get("weekly_total_wage", 0)
-    
-    # If this is a re-submission for today, we need to get the old values to subtract
-    if existing:
-        # Find old production for today to subtract from weekly
-        old_productions = await db.productions.find({
-            "employee_id": user["employee_id"],
-            "date": today
-        }).to_list(None)
-        # Note: we already deleted them above, so we'll just reset and add new
-        # This is simpler - just increment from current state
-        pass
-    
     await db.employees.update_one(
-        {"_id": ObjectId(user["employee_id"])},
+        {"_id": parse_object_id(user["employee_id"], "employee_id")},
         {
             "$inc": {
                 "weekly_sarees_count": total_sarees,
@@ -432,9 +500,12 @@ async def submit_production(data: ProductionSubmit, user = Depends(get_current_u
         "final_pay": total_wage + bonus,
         "created_at": datetime.utcnow()
     }
-    await db.wages.insert_one(wage_record)
+    try:
+        await db.wages.insert_one(wage_record)
+    except DuplicateKeyError:
+        raise HTTPException(status_code=409, detail="Wage already recorded for today.")
     
-    return {
+    response = {
         "message": "Production submitted successfully",
         "total_wage": round(total_wage, 2),
         "bonus": bonus,
@@ -442,10 +513,15 @@ async def submit_production(data: ProductionSubmit, user = Depends(get_current_u
         "final_pay": round(total_wage + bonus, 2),
         "productions_count": len(production_records)
     }
+    await save_idempotent_response(idem_key, user["employee_id"], request.url.path, 200, response)
+    return response
 
 # Admin - Employee Management
 @app.post("/api/admin/employees")
-async def create_employee(employee: EmployeeCreate, user = Depends(get_admin_user)):
+async def create_employee(employee: EmployeeCreate, request: Request, user = Depends(get_admin_user)):
+    idem_response, idem_key = await get_idempotent_response(request, user["employee_id"])
+    if idem_response:
+        return idem_response
     # Check if login_id exists
     existing = await db.employees.find_one({"login_id": employee.login_id})
     if existing:
@@ -465,10 +541,12 @@ async def create_employee(employee: EmployeeCreate, user = Depends(get_admin_use
     
     result = await db.employees.insert_one(employee_data)
     
-    return {
+    response = {
         "message": "Employee created successfully",
         "employee_id": str(result.inserted_id)
     }
+    await save_idempotent_response(idem_key, user["employee_id"], request.url.path, 200, response)
+    return response
 
 @app.get("/api/admin/employees")
 async def list_employees(user = Depends(get_admin_user)):
@@ -488,17 +566,25 @@ async def list_employees(user = Depends(get_admin_user)):
     }
 
 @app.delete("/api/admin/employees/{employee_id}")
-async def delete_employee(employee_id: str, user = Depends(get_admin_user)):
-    result = await db.employees.delete_one({"_id": ObjectId(employee_id)})
+async def delete_employee(employee_id: str, request: Request, user = Depends(get_admin_user)):
+    idem_response, idem_key = await get_idempotent_response(request, user["employee_id"])
+    if idem_response:
+        return idem_response
+    result = await db.employees.delete_one({"_id": parse_object_id(employee_id, "employee_id")})
     
     if result.deleted_count == 0:
         raise HTTPException(status_code=404, detail="Employee not found")
     
-    return {"message": "Employee deleted successfully"}
+    response = {"message": "Employee deleted successfully"}
+    await save_idempotent_response(idem_key, user["employee_id"], request.url.path, 200, response)
+    return response
 
 # Admin - Loom Management
 @app.post("/api/admin/looms")
-async def create_loom(loom: LoomCreate, user = Depends(get_admin_user)):
+async def create_loom(loom: LoomCreate, request: Request, user = Depends(get_admin_user)):
+    idem_response, idem_key = await get_idempotent_response(request, user["employee_id"])
+    if idem_response:
+        return idem_response
     loom_data = {
         "loom_name": loom.loom_name,
         "type": loom.type,
@@ -508,10 +594,12 @@ async def create_loom(loom: LoomCreate, user = Depends(get_admin_user)):
     
     result = await db.looms.insert_one(loom_data)
     
-    return {
+    response = {
         "message": "Loom created successfully",
         "loom_id": str(result.inserted_id)
     }
+    await save_idempotent_response(idem_key, user["employee_id"], request.url.path, 200, response)
+    return response
 
 @app.get("/api/admin/looms")
 async def list_looms(user = Depends(get_admin_user)):
@@ -537,7 +625,7 @@ async def update_loom(loom_id: str, loom: LoomUpdate, user = Depends(get_admin_u
         raise HTTPException(status_code=400, detail="No fields to update")
     
     result = await db.looms.update_one(
-        {"_id": ObjectId(loom_id)},
+        {"_id": parse_object_id(loom_id, "loom_id")},
         {"$set": update_data}
     )
     
@@ -547,17 +635,25 @@ async def update_loom(loom_id: str, loom: LoomUpdate, user = Depends(get_admin_u
     return {"message": "Loom updated successfully"}
 
 @app.delete("/api/admin/looms/{loom_id}")
-async def delete_loom(loom_id: str, user = Depends(get_admin_user)):
-    result = await db.looms.delete_one({"_id": ObjectId(loom_id)})
+async def delete_loom(loom_id: str, request: Request, user = Depends(get_admin_user)):
+    idem_response, idem_key = await get_idempotent_response(request, user["employee_id"])
+    if idem_response:
+        return idem_response
+    result = await db.looms.delete_one({"_id": parse_object_id(loom_id, "loom_id")})
     
     if result.deleted_count == 0:
         raise HTTPException(status_code=404, detail="Loom not found")
     
-    return {"message": "Loom deleted successfully"}
+    response = {"message": "Loom deleted successfully"}
+    await save_idempotent_response(idem_key, user["employee_id"], request.url.path, 200, response)
+    return response
 
 # Admin - Assignment Management
 @app.post("/api/admin/assignments")
-async def assign_loom(assignment: AssignmentCreate, user = Depends(get_admin_user)):
+async def assign_loom(assignment: AssignmentCreate, request: Request, user = Depends(get_admin_user)):
+    idem_response, idem_key = await get_idempotent_response(request, user["employee_id"])
+    if idem_response:
+        return idem_response
     # Check if already assigned and active
     existing = await db.assignments.find_one({
         "employee_id": assignment.employee_id,
@@ -577,22 +673,29 @@ async def assign_loom(assignment: AssignmentCreate, user = Depends(get_admin_use
     
     result = await db.assignments.insert_one(assignment_data)
     
-    return {
+    response = {
         "message": "Loom assigned successfully",
         "assignment_id": str(result.inserted_id)
     }
+    await save_idempotent_response(idem_key, user["employee_id"], request.url.path, 200, response)
+    return response
 
 @app.delete("/api/admin/assignments/{assignment_id}")
-async def remove_assignment(assignment_id: str, user = Depends(get_admin_user)):
+async def remove_assignment(assignment_id: str, request: Request, user = Depends(get_admin_user)):
+    idem_response, idem_key = await get_idempotent_response(request, user["employee_id"])
+    if idem_response:
+        return idem_response
     result = await db.assignments.update_one(
-        {"_id": ObjectId(assignment_id)},
+        {"_id": parse_object_id(assignment_id, "assignment_id")},
         {"$set": {"removed_at": datetime.utcnow()}}
     )
     
     if result.matched_count == 0:
         raise HTTPException(status_code=404, detail="Assignment not found")
     
-    return {"message": "Assignment removed successfully"}
+    response = {"message": "Assignment removed successfully"}
+    await save_idempotent_response(idem_key, user["employee_id"], request.url.path, 200, response)
+    return response
 
 @app.get("/api/admin/assignments")
 async def list_assignments(user = Depends(get_admin_user)):
@@ -741,6 +844,12 @@ async def add_bonus(data: BonusAdd, user = Depends(get_admin_user)):
         {"_id": wage["_id"]},
         {"$set": {"bonus": new_bonus, "final_pay": new_final_pay}}
     )
+
+    # Keep weekly aggregate in sync for money reporting.
+    await db.employees.update_one(
+        {"_id": parse_object_id(data.employee_id, "employee_id")},
+        {"$inc": {"weekly_total_wage": data.bonus}}
+    )
     
     return {
         "message": "Bonus added successfully",
@@ -750,13 +859,13 @@ async def add_bonus(data: BonusAdd, user = Depends(get_admin_user)):
 
 # Loan Management Endpoints
 @app.post("/api/admin/loan/give")
-async def give_loan(data: LoanGive, user = Depends(get_admin_user)):
-    if data.amount <= 0:
-        raise HTTPException(status_code=400, detail="Loan amount must be positive")
-    
+async def give_loan(data: LoanGive, request: Request, user = Depends(get_admin_user)):
+    idem_response, idem_key = await get_idempotent_response(request, user["employee_id"])
+    if idem_response:
+        return idem_response
     # Update employee loan
-    await db.employees.update_one(
-        {"_id": ObjectId(data.employee_id)},
+    result = await db.employees.update_one(
+        {"_id": parse_object_id(data.employee_id, "employee_id")},
         {
             "$inc": {
                 "total_loan_given": data.amount,
@@ -764,6 +873,8 @@ async def give_loan(data: LoanGive, user = Depends(get_admin_user)):
             }
         }
     )
+    if result.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Employee not found")
     
     # Record transaction
     transaction = {
@@ -774,18 +885,20 @@ async def give_loan(data: LoanGive, user = Depends(get_admin_user)):
     }
     await db.loan_transactions.insert_one(transaction)
     
-    return {
+    response = {
         "message": "Loan given successfully",
         "amount": data.amount
     }
+    await save_idempotent_response(idem_key, user["employee_id"], request.url.path, 200, response)
+    return response
 
 @app.post("/api/admin/loan/reduce")
-async def reduce_loan(data: LoanReduce, user = Depends(get_admin_user)):
-    if data.amount <= 0:
-        raise HTTPException(status_code=400, detail="Reduction amount must be positive")
-    
+async def reduce_loan(data: LoanReduce, request: Request, user = Depends(get_admin_user)):
+    idem_response, idem_key = await get_idempotent_response(request, user["employee_id"])
+    if idem_response:
+        return idem_response
     # Get current employee data
-    employee = await db.employees.find_one({"_id": ObjectId(data.employee_id)})
+    employee = await db.employees.find_one({"_id": parse_object_id(data.employee_id, "employee_id")})
     if not employee:
         raise HTTPException(status_code=404, detail="Employee not found")
     
@@ -799,7 +912,7 @@ async def reduce_loan(data: LoanReduce, user = Depends(get_admin_user)):
     
     # Update employee loan
     await db.employees.update_one(
-        {"_id": ObjectId(data.employee_id)},
+        {"_id": parse_object_id(data.employee_id, "employee_id")},
         {"$inc": {"remaining_loan": -data.amount}}
     )
     
@@ -812,16 +925,21 @@ async def reduce_loan(data: LoanReduce, user = Depends(get_admin_user)):
     }
     await db.loan_transactions.insert_one(transaction)
     
-    return {
+    response = {
         "message": "Loan reduced successfully",
         "amount": data.amount,
         "new_remaining": remaining_loan - data.amount
     }
+    await save_idempotent_response(idem_key, user["employee_id"], request.url.path, 200, response)
+    return response
 
 @app.post("/api/admin/wages/settle")
-async def settle_wages(data: WageSettle, user = Depends(get_admin_user)):
+async def settle_wages(data: WageSettle, request: Request, user = Depends(get_admin_user)):
+    idem_response, idem_key = await get_idempotent_response(request, user["employee_id"])
+    if idem_response:
+        return idem_response
     # Get employee data
-    employee = await db.employees.find_one({"_id": ObjectId(data.employee_id)})
+    employee = await db.employees.find_one({"_id": parse_object_id(data.employee_id, "employee_id")})
     if not employee:
         raise HTTPException(status_code=404, detail="Employee not found")
     
@@ -831,10 +949,6 @@ async def settle_wages(data: WageSettle, user = Depends(get_admin_user)):
     
     if total_sarees == 0:
         raise HTTPException(status_code=400, detail="No production to settle")
-    
-    # Validate loan deduction
-    if data.loan_deduction < 0:
-        raise HTTPException(status_code=400, detail="Loan deduction cannot be negative")
     
     if data.loan_deduction > remaining_loan:
         raise HTTPException(
@@ -864,7 +978,7 @@ async def settle_wages(data: WageSettle, user = Depends(get_admin_user)):
     
     # Update employee: reduce loan and reset weekly counters
     await db.employees.update_one(
-        {"_id": ObjectId(data.employee_id)},
+        {"_id": parse_object_id(data.employee_id, "employee_id")},
         {
             "$set": {
                 "weekly_sarees_count": 0,
@@ -886,7 +1000,7 @@ async def settle_wages(data: WageSettle, user = Depends(get_admin_user)):
         }
         await db.loan_transactions.insert_one(transaction)
     
-    return {
+    response = {
         "message": "Wages settled successfully",
         "total_sarees": total_sarees,
         "total_wage": round(total_wage, 2),
@@ -894,11 +1008,13 @@ async def settle_wages(data: WageSettle, user = Depends(get_admin_user)):
         "net_payable": round(net_payable, 2),
         "new_remaining_loan": round(remaining_loan - data.loan_deduction, 2)
     }
+    await save_idempotent_response(idem_key, user["employee_id"], request.url.path, 200, response)
+    return response
 
 # Employee Financial Status
 @app.get("/api/employee/financial-status")
 async def get_financial_status(user = Depends(get_current_user)):
-    employee = await db.employees.find_one({"_id": ObjectId(user["employee_id"])})
+    employee = await db.employees.find_one({"_id": parse_object_id(user["employee_id"], "employee_id")})
     
     if not employee:
         raise HTTPException(status_code=404, detail="Employee not found")
@@ -919,6 +1035,43 @@ async def get_financial_status(user = Depends(get_current_user)):
         "total_loan_given": round(employee.get("total_loan_given", 0), 2),
         "bonus_earned_today": bonus_earned
     }
+
+@app.get("/api/employee/production/history")
+async def get_employee_production_history(limit: int = 14, user = Depends(get_current_user)):
+    if limit < 1:
+        limit = 1
+    if limit > 60:
+        limit = 60
+
+    productions = await db.productions.find({
+        "employee_id": user["employee_id"]
+    }).sort("date", -1).to_list(None)
+
+    daily = {}
+    for prod in productions:
+        day_key = prod["date"]
+        if day_key not in daily:
+            daily[day_key] = {
+                "date": day_key,
+                "sarees": 0,
+                "wage": 0.0
+            }
+        output = prod.get("output", 0)
+        rate = prod.get("rate_at_time", 0)
+        daily[day_key]["sarees"] += output
+        daily[day_key]["wage"] += output * rate
+
+    result = []
+    for day_key in sorted(daily.keys(), reverse=True)[:limit]:
+        dt = datetime.fromisoformat(day_key)
+        result.append({
+            "date": day_key,
+            "day_name": dt.strftime("%A"),
+            "sarees": daily[day_key]["sarees"],
+            "wage": round(daily[day_key]["wage"], 2)
+        })
+
+    return {"history": result}
 
 # Admin - Employee Summary
 @app.get("/api/admin/employees/summary")

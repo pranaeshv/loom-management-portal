@@ -80,6 +80,12 @@ memory/test_credentials.md
 
 # Mobile development
 android-sdk/-e 
+# Expo caches
+frontend/.expo/
+frontend/.metro-cache/
+
 # Environment files
 *.env
 *.env.*
+!*.env.example
+!**/.env.example

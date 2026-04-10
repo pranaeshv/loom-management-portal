@@ -14,6 +14,13 @@ import {
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import Constants from 'expo-constants';
+import {
+  buildDedupeKey,
+  fetchWithOfflineCache,
+  processSyncQueue,
+  requestWithOfflineQueue,
+  useSyncMeta,
+} from '../lib/sync';
 
 const API_URL = process.env.EXPO_PUBLIC_BACKEND_URL || '';
 
@@ -34,6 +41,16 @@ export default function App() {
   useEffect(() => {
     checkAuth();
   }, []);
+
+  useEffect(() => {
+    if (!isLoggedIn || !token) return;
+    const run = async () => {
+      await processSyncQueue();
+    };
+    run();
+    const intervalId = setInterval(run, 15000);
+    return () => clearInterval(intervalId);
+  }, [isLoggedIn, token]);
 
   const checkAuth = async () => {
     try {
@@ -234,30 +251,58 @@ function LoginScreen({
 function EmployeeHome({ user, token, onLogout }: { user: User; token: string; onLogout: () => void }) {
   const [status, setStatus] = useState<any>(null);
   const [financial, setFinancial] = useState<any>(null);
+  const [dailyHistory, setDailyHistory] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [actionLoading, setActionLoading] = useState(false);
   const [showProduction, setShowProduction] = useState(false);
+  const { syncStatus, pendingCount } = useSyncMeta();
 
   useEffect(() => {
     fetchData();
   }, []);
 
+  const refreshAttendanceStatus = async () => {
+    try {
+      const result = await fetchWithOfflineCache<any>({
+        cacheKey: `cache:attendance-status:${user.id}`,
+        path: '/api/attendance/status',
+        token,
+      });
+      if (result.data) {
+        setStatus(result.data);
+      }
+    } catch {
+      // Keep current UI state if refresh fails.
+    }
+  };
+
   const fetchData = async () => {
     try {
-      const [statusRes, financialRes] = await Promise.all([
-        fetch(`${API_URL}/api/attendance/status`, {
-          headers: { Authorization: `Bearer ${token}` },
+      const [statusResult, financialResult, historyResult] = await Promise.all([
+        fetchWithOfflineCache<any>({
+          cacheKey: `cache:attendance-status:${user.id}`,
+          path: '/api/attendance/status',
+          token,
         }),
-        fetch(`${API_URL}/api/employee/financial-status`, {
-          headers: { Authorization: `Bearer ${token}` },
-        })
+        fetchWithOfflineCache<any>({
+          cacheKey: `cache:financial-status:${user.id}`,
+          path: '/api/employee/financial-status',
+          token,
+        }),
+        fetchWithOfflineCache<any>({
+          cacheKey: `cache:production-history:${user.id}`,
+          path: '/api/employee/production/history?limit=14',
+          token,
+        }),
       ]);
 
-      const statusData = await statusRes.json();
-      const financialData = await financialRes.json();
-      
-      setStatus(statusData);
-      setFinancial(financialData);
+      if (statusResult.data) setStatus(statusResult.data);
+      if (financialResult.data) setFinancial(financialResult.data);
+      if (historyResult.data?.history) setDailyHistory(historyResult.data.history);
+
+      if ((statusResult.error || financialResult.error) && (statusResult.fromCache || financialResult.fromCache)) {
+        Alert.alert('Offline mode', 'Showing last synced data.');
+      }
     } catch (error) {
       console.error('Data fetch error:', error);
     } finally {
@@ -268,18 +313,29 @@ function EmployeeHome({ user, token, onLogout }: { user: User; token: string; on
   const handleCheckIn = async () => {
     setActionLoading(true);
     try {
-      const response = await fetch(`${API_URL}/api/attendance/checkin`, {
+      const requestKey = `in:${Date.now()}`;
+      const result = await requestWithOfflineQueue({
+        path: '/api/attendance/checkin',
         method: 'POST',
-        headers: { Authorization: `Bearer ${token}` },
+        token,
+        dedupeKey: requestKey,
       });
-
-      const data = await response.json();
-
-      if (response.ok) {
-        Alert.alert('Success', data.message);
+      if (result.queued) {
+        Alert.alert('Queued', 'Check-in saved offline. It will sync automatically when online.');
+        setStatus((prev: any) => ({
+          ...(prev || {}),
+          is_checked_in: true,
+        }));
+      } else if (result.ok) {
+        Alert.alert('Success', result.data?.message || 'Checked in successfully');
+        setStatus((prev: any) => ({
+          ...(prev || {}),
+          is_checked_in: true,
+        }));
+        await refreshAttendanceStatus();
         fetchData();
       } else {
-        Alert.alert('Error', data.detail);
+        Alert.alert('Error', result.data?.detail || 'Check-in failed');
       }
     } catch (error) {
       Alert.alert('Error', 'Network error');
@@ -291,18 +347,31 @@ function EmployeeHome({ user, token, onLogout }: { user: User; token: string; on
   const handleCheckOut = async () => {
     setActionLoading(true);
     try {
-      const response = await fetch(`${API_URL}/api/attendance/checkout`, {
+      const requestKey = `out:${Date.now()}`;
+      const result = await requestWithOfflineQueue({
+        path: '/api/attendance/checkout',
         method: 'POST',
-        headers: { Authorization: `Bearer ${token}` },
+        token,
+        dedupeKey: requestKey,
       });
-
-      const data = await response.json();
-
-      if (response.ok) {
-        Alert.alert('Success', `${data.message}\nDuration: ${data.duration_minutes} minutes`);
+      if (result.queued) {
+        Alert.alert('Queued', 'Check-out saved offline. It will sync automatically when online.');
+        setStatus((prev: any) => ({
+          ...(prev || {}),
+          is_checked_in: false,
+          can_submit_production: true,
+        }));
+      } else if (result.ok) {
+        Alert.alert('Success', `${result.data?.message || 'Checked out successfully'}\nDuration: ${result.data?.duration_minutes ?? 0} minutes`);
+        setStatus((prev: any) => ({
+          ...(prev || {}),
+          is_checked_in: false,
+          can_submit_production: true,
+        }));
+        await refreshAttendanceStatus();
         fetchData();
       } else {
-        Alert.alert('Error', data.detail);
+        Alert.alert('Error', result.data?.detail || 'Check-out failed');
       }
     } catch (error) {
       Alert.alert('Error', 'Network error');
@@ -334,6 +403,13 @@ function EmployeeHome({ user, token, onLogout }: { user: User; token: string; on
   return (
     <SafeAreaView style={styles.container}>
       <ScrollView contentContainerStyle={styles.scrollContent}>
+        {pendingCount > 0 && (
+          <View style={styles.syncBanner}>
+            <Text style={styles.syncBannerText}>
+              Sync {syncStatus} - {pendingCount} pending
+            </Text>
+          </View>
+        )}
         <View style={styles.header}>
           <View>
             <Text style={styles.headerTitle}>Welcome, {user.name}</Text>
@@ -350,7 +426,7 @@ function EmployeeHome({ user, token, onLogout }: { user: User; token: string; on
           <View style={styles.statusBadge}>
             <View style={[styles.statusDot, { backgroundColor: status?.is_checked_in ? '#22c55e' : '#ef4444' }]} />
             <Text style={styles.statusText}>
-              {status?.is_checked_in ? 'CHECKED IN' : 'CHECKED OUT'}
+              {status?.is_checked_in ? 'IN' : 'OUT'}
             </Text>
           </View>
           <Text style={styles.hoursText}>Today's Hours: {status?.total_hours || 0} hrs</Text>
@@ -367,7 +443,7 @@ function EmployeeHome({ user, token, onLogout }: { user: User; token: string; on
             onPress={handleCheckIn}
             disabled={actionLoading || status?.is_checked_in}
           >
-            <Text style={styles.actionButtonText}>CHECK IN</Text>
+            <Text style={styles.actionButtonText}>IN</Text>
           </TouchableOpacity>
 
           <TouchableOpacity
@@ -379,7 +455,7 @@ function EmployeeHome({ user, token, onLogout }: { user: User; token: string; on
             onPress={handleCheckOut}
             disabled={actionLoading || !status?.is_checked_in}
           >
-            <Text style={styles.actionButtonText}>CHECK OUT</Text>
+            <Text style={styles.actionButtonText}>OUT</Text>
           </TouchableOpacity>
 
           <TouchableOpacity
@@ -422,6 +498,22 @@ function EmployeeHome({ user, token, onLogout }: { user: User; token: string; on
             </View>
           </View>
         )}
+
+        {/* Daily Sarees History */}
+        <View style={styles.card}>
+          <Text style={styles.cardTitle}>Daily Sarees (Day / Date)</Text>
+          {dailyHistory.length === 0 ? (
+            <Text style={styles.emptyText}>No production history yet.</Text>
+          ) : (
+            dailyHistory.map((item) => (
+              <View key={item.date} style={styles.sessionItem}>
+                <Text style={styles.sessionText}>
+                  {item.day_name}, {item.date} - Sarees: {item.sarees} - Wage: Rs {item.wage}
+                </Text>
+              </View>
+            ))
+          )}
+        </View>
 
         {/* Loan Card (Separate, Lower Priority) */}
         {financial && financial.remaining_loan > 0 && (
@@ -466,12 +558,16 @@ function ProductionScreen({ token, onBack }: { token: string; onBack: () => void
 
   const fetchLooms = async () => {
     try {
-      const response = await fetch(`${API_URL}/api/production/assigned-looms`, {
-        headers: { Authorization: `Bearer ${token}` },
+      const result = await fetchWithOfflineCache<any>({
+        cacheKey: 'cache:production-assigned-looms',
+        path: '/api/production/assigned-looms',
+        token,
       });
-
-      const data = await response.json();
-      setLooms(data.looms);
+      if (result.data?.looms) {
+        setLooms(result.data.looms);
+      } else {
+        setLooms([]);
+      }
     } catch (error) {
       Alert.alert('Error', 'Failed to fetch looms');
     } finally {
@@ -496,25 +592,24 @@ function ProductionScreen({ token, onBack }: { token: string; onBack: () => void
     setSubmitting(true);
 
     try {
-      const response = await fetch(`${API_URL}/api/production/submit`, {
+      const payload = { productions };
+      const result = await requestWithOfflineQueue({
+        path: '/api/production/submit',
         method: 'POST',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ productions }),
+        token,
+        body: payload,
+        dedupeKey: `production:${new Date().toISOString().slice(0, 10)}:${JSON.stringify(payload)}`,
       });
-
-      const data = await response.json();
-
-      if (response.ok) {
+      if (result.queued) {
+        Alert.alert('Queued', 'Production saved offline and queued for automatic sync.', [{ text: 'OK', onPress: onBack }]);
+      } else if (result.ok) {
         Alert.alert(
           'Success',
-          `Production submitted successfully!\nTotal entries: ${data.productions_count}`,
+          `Production submitted successfully!\nTotal entries: ${result.data?.productions_count ?? productions.length}`,
           [{ text: 'OK', onPress: onBack }]
         );
       } else {
-        Alert.alert('Error', data.detail);
+        Alert.alert('Error', result.data?.detail || 'Production submission failed');
       }
     } catch (error) {
       Alert.alert('Error', 'Network error');
@@ -593,6 +688,8 @@ function ProductionScreen({ token, onBack }: { token: string; onBack: () => void
 // Admin Dashboard
 function AdminDashboard({ user, token, onLogout }: { user: User; token: string; onLogout: () => void }) {
   const [activeTab, setActiveTab] = useState<'employees' | 'looms' | 'assignments' | 'wages' | 'analytics'>('employees');
+  const [showDiagnostics, setShowDiagnostics] = useState(false);
+  const { syncStatus, pendingCount, lastSyncedAt, queuePreview } = useSyncMeta();
 
   return (
     <SafeAreaView style={styles.container}>
@@ -606,44 +703,84 @@ function AdminDashboard({ user, token, onLogout }: { user: User; token: string; 
         </TouchableOpacity>
       </View>
 
+      {pendingCount > 0 && (
+        <View style={styles.syncBanner}>
+          <View style={styles.syncBannerRow}>
+            <Text style={styles.syncBannerText}>
+              Sync {syncStatus} - {pendingCount} pending
+            </Text>
+            <TouchableOpacity onPress={() => setShowDiagnostics(!showDiagnostics)} style={styles.syncDiagnosticsButton}>
+              <Text style={styles.syncDiagnosticsButtonText}>{showDiagnostics ? 'Hide Diagnostics' : 'Sync Diagnostics'}</Text>
+            </TouchableOpacity>
+          </View>
+          {showDiagnostics && (
+            <View style={styles.syncDiagnosticsPanel}>
+              <Text style={styles.syncDiagnosticsMeta}>Last synced: {lastSyncedAt ? new Date(lastSyncedAt).toLocaleString() : 'Never'}</Text>
+              {queuePreview.length === 0 ? (
+                <Text style={styles.syncDiagnosticsItem}>No queued operations.</Text>
+              ) : (
+                queuePreview.map((item) => (
+                  <View key={item.id} style={styles.syncDiagnosticsItemWrap}>
+                    <Text style={styles.syncDiagnosticsItem}>{item.path}</Text>
+                    <Text style={styles.syncDiagnosticsSubItem}>
+                      retry #{item.retryCount} • next {new Date(item.nextRetryAt).toLocaleTimeString()}
+                    </Text>
+                    {item.lastError ? (
+                      <Text style={styles.syncDiagnosticsError}>last error: {item.lastError}</Text>
+                    ) : null}
+                  </View>
+                ))
+              )}
+            </View>
+          )}
+        </View>
+      )}
+
       {/* Tab Navigation */}
-      <ScrollView horizontal style={styles.tabContainer} showsHorizontalScrollIndicator={false}>
-        <TouchableOpacity
-          style={[styles.tab, activeTab === 'employees' && styles.activeTab]}
-          onPress={() => setActiveTab('employees')}
+      <View style={styles.tabBarWrap}>
+        <ScrollView
+          horizontal
+          style={styles.tabContainer}
+          contentContainerStyle={styles.tabScrollContent}
+          showsHorizontalScrollIndicator={false}
         >
-          <Text style={[styles.tabText, activeTab === 'employees' && styles.activeTabText]}>Employees</Text>
-        </TouchableOpacity>
-        <TouchableOpacity
-          style={[styles.tab, activeTab === 'looms' && styles.activeTab]}
-          onPress={() => setActiveTab('looms')}
-        >
-          <Text style={[styles.tabText, activeTab === 'looms' && styles.activeTabText]}>Looms</Text>
-        </TouchableOpacity>
-        <TouchableOpacity
-          style={[styles.tab, activeTab === 'assignments' && styles.activeTab]}
-          onPress={() => setActiveTab('assignments')}
-        >
-          <Text style={[styles.tabText, activeTab === 'assignments' && styles.activeTabText]}>Assign</Text>
-        </TouchableOpacity>
-        <TouchableOpacity
-          style={[styles.tab, activeTab === 'wages' && styles.activeTab]}
-          onPress={() => setActiveTab('wages')}
-        >
-          <Text style={[styles.tabText, activeTab === 'wages' && styles.activeTabText]}>Wages</Text>
-        </TouchableOpacity>
-        <TouchableOpacity
-          style={[styles.tab, activeTab === 'analytics' && styles.activeTab]}
-          onPress={() => setActiveTab('analytics')}
-        >
-          <Text style={[styles.tabText, activeTab === 'analytics' && styles.activeTabText]}>Analytics</Text>
-        </TouchableOpacity>
-      </ScrollView>
+          <TouchableOpacity
+            style={[styles.tab, activeTab === 'employees' && styles.activeTab]}
+            onPress={() => setActiveTab('employees')}
+          >
+            <Text style={[styles.tabText, activeTab === 'employees' && styles.activeTabText]}>Employees</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={[styles.tab, activeTab === 'looms' && styles.activeTab]}
+            onPress={() => setActiveTab('looms')}
+          >
+            <Text style={[styles.tabText, activeTab === 'looms' && styles.activeTabText]}>Looms</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={[styles.tab, activeTab === 'assignments' && styles.activeTab]}
+            onPress={() => setActiveTab('assignments')}
+          >
+            <Text style={[styles.tabText, activeTab === 'assignments' && styles.activeTabText]}>Assign</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={[styles.tab, activeTab === 'wages' && styles.activeTab]}
+            onPress={() => setActiveTab('wages')}
+          >
+            <Text style={[styles.tabText, activeTab === 'wages' && styles.activeTabText]}>Wages</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={[styles.tab, activeTab === 'analytics' && styles.activeTab]}
+            onPress={() => setActiveTab('analytics')}
+          >
+            <Text style={[styles.tabText, activeTab === 'analytics' && styles.activeTabText]}>Analytics</Text>
+          </TouchableOpacity>
+        </ScrollView>
+      </View>
 
       {/* Tab Content */}
-      <ScrollView 
+      <ScrollView
         style={styles.flexOne}
-        contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 16, paddingBottom: 16 }}
+        contentContainerStyle={styles.adminContentContainer}
       >
         {activeTab === 'employees' && <EmployeesTab token={token} />}
         {activeTab === 'looms' && <LoomsTab token={token} />}
@@ -659,6 +796,7 @@ function AdminDashboard({ user, token, onLogout }: { user: User; token: string; 
 function EmployeesTab({ token }: { token: string }) {
   const [employees, setEmployees] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const [actionLoading, setActionLoading] = useState(false);
   const [showForm, setShowForm] = useState(false);
   const [formData, setFormData] = useState({ name: '', login_id: '', password: '', role: 'Employee' });
 
@@ -668,11 +806,12 @@ function EmployeesTab({ token }: { token: string }) {
 
   const fetchEmployees = async () => {
     try {
-      const response = await fetch(`${API_URL}/api/admin/employees`, {
-        headers: { Authorization: `Bearer ${token}` },
+      const result = await fetchWithOfflineCache<any>({
+        cacheKey: 'cache:admin-employees',
+        path: '/api/admin/employees',
+        token,
       });
-      const data = await response.json();
-      setEmployees(data.employees);
+      setEmployees(result.data?.employees || []);
     } catch (error) {
       Alert.alert('Error', 'Failed to fetch employees');
     } finally {
@@ -681,32 +820,38 @@ function EmployeesTab({ token }: { token: string }) {
   };
 
   const handleCreate = async () => {
+    if (actionLoading) return;
     if (!formData.name || !formData.login_id || !formData.password) {
       Alert.alert('Error', 'All fields are required');
       return;
     }
 
     try {
-      const response = await fetch(`${API_URL}/api/admin/employees`, {
+      setActionLoading(true);
+      const result = await requestWithOfflineQueue({
+        path: '/api/admin/employees',
         method: 'POST',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(formData),
+        token,
+        body: formData,
+        dedupeKey: buildDedupeKey('/api/admin/employees', 'POST', formData),
+        conflictPolicy: 'server-wins',
       });
-
-      if (response.ok) {
+      if (result.queued) {
+        Alert.alert('Queued', 'Employee create request saved offline and will sync automatically.');
+        setFormData({ name: '', login_id: '', password: '', role: 'Employee' });
+        setShowForm(false);
+      } else if (result.ok) {
         Alert.alert('Success', 'Employee created');
         setFormData({ name: '', login_id: '', password: '', role: 'Employee' });
         setShowForm(false);
         fetchEmployees();
       } else {
-        const data = await response.json();
-        Alert.alert('Error', data.detail);
+        Alert.alert('Error', result.data?.detail || 'Failed to create employee');
       }
     } catch (error) {
       Alert.alert('Error', 'Network error');
+    } finally {
+      setActionLoading(false);
     }
   };
 
@@ -718,13 +863,25 @@ function EmployeesTab({ token }: { token: string }) {
         style: 'destructive',
         onPress: async () => {
           try {
-            await fetch(`${API_URL}/api/admin/employees/${id}`, {
+            setActionLoading(true);
+            const result = await requestWithOfflineQueue({
+              path: `/api/admin/employees/${id}`,
               method: 'DELETE',
-              headers: { Authorization: `Bearer ${token}` },
+              token,
+              dedupeKey: `delete-employee:${id}`,
+              conflictPolicy: 'server-wins',
             });
+            if (result.queued) {
+              Alert.alert('Queued', 'Delete request saved offline and will sync automatically.');
+            } else if (!result.ok) {
+              Alert.alert('Error', result.data?.detail || 'Failed to delete');
+              return;
+            }
             fetchEmployees();
           } catch (error) {
             Alert.alert('Error', 'Failed to delete');
+          } finally {
+            setActionLoading(false);
           }
         },
       },
@@ -737,28 +894,28 @@ function EmployeesTab({ token }: { token: string }) {
 
   return (
     <View>
-      <TouchableOpacity style={styles.addButton} onPress={() => setShowForm(!showForm)}>
+      <TouchableOpacity style={[styles.addButton, actionLoading && styles.disabledButton]} disabled={actionLoading} onPress={() => setShowForm(!showForm)}>
         <Text style={styles.addButtonText}>{showForm ? '✕ Cancel' : '+ Add Employee'}</Text>
       </TouchableOpacity>
 
       {showForm && (
-        <View style={styles.card}>
+        <View style={[styles.card, styles.formCard]}>
           <Text style={styles.cardTitle}>New Employee</Text>
           <TextInput
-            style={styles.input}
+            style={[styles.input, styles.formInput]}
             placeholder="Name"
             value={formData.name}
             onChangeText={(text) => setFormData({ ...formData, name: text })}
           />
           <TextInput
-            style={styles.input}
+            style={[styles.input, styles.formInput]}
             placeholder="Login ID"
             value={formData.login_id}
             onChangeText={(text) => setFormData({ ...formData, login_id: text })}
             autoCapitalize="none"
           />
           <TextInput
-            style={styles.input}
+            style={[styles.input, styles.formInput]}
             placeholder="Password"
             value={formData.password}
             onChangeText={(text) => setFormData({ ...formData, password: text })}
@@ -769,17 +926,17 @@ function EmployeesTab({ token }: { token: string }) {
               style={[styles.roleButton, formData.role === 'Employee' && styles.roleButtonActive]}
               onPress={() => setFormData({ ...formData, role: 'Employee' })}
             >
-              <Text style={styles.roleButtonText}>Employee</Text>
+              <Text style={[styles.roleButtonText, formData.role === 'Employee' && styles.roleButtonTextActive]}>Employee</Text>
             </TouchableOpacity>
             <TouchableOpacity
               style={[styles.roleButton, formData.role === 'Admin' && styles.roleButtonActive]}
               onPress={() => setFormData({ ...formData, role: 'Admin' })}
             >
-              <Text style={styles.roleButtonText}>Admin</Text>
+              <Text style={[styles.roleButtonText, formData.role === 'Admin' && styles.roleButtonTextActive]}>Admin</Text>
             </TouchableOpacity>
           </View>
-          <TouchableOpacity style={styles.primaryButton} onPress={handleCreate}>
-            <Text style={styles.primaryButtonText}>CREATE</Text>
+          <TouchableOpacity style={[styles.primaryButton, actionLoading && styles.disabledButton]} disabled={actionLoading} onPress={handleCreate}>
+            {actionLoading ? <ActivityIndicator color="#fff" /> : <Text style={styles.primaryButtonText}>CREATE</Text>}
           </TouchableOpacity>
         </View>
       )}
@@ -790,7 +947,7 @@ function EmployeesTab({ token }: { token: string }) {
             <Text style={styles.listItemTitle}>{emp.name}</Text>
             <Text style={styles.listItemSubtitle}>ID: {emp.login_id} • {emp.role}</Text>
           </View>
-          <TouchableOpacity onPress={() => handleDelete(emp.id)} style={styles.deleteButton}>
+          <TouchableOpacity disabled={actionLoading} onPress={() => handleDelete(emp.id)} style={[styles.deleteButton, actionLoading && styles.disabledButton]}>
             <Text style={styles.deleteButtonText}>Delete</Text>
           </TouchableOpacity>
         </View>
@@ -802,6 +959,7 @@ function EmployeesTab({ token }: { token: string }) {
 function LoomsTab({ token }: { token: string }) {
   const [looms, setLooms] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const [actionLoading, setActionLoading] = useState(false);
   const [showForm, setShowForm] = useState(false);
   const [formData, setFormData] = useState({ loom_name: '', type: '', rate_per_saree: '' });
 
@@ -811,11 +969,12 @@ function LoomsTab({ token }: { token: string }) {
 
   const fetchLooms = async () => {
     try {
-      const response = await fetch(`${API_URL}/api/admin/looms`, {
-        headers: { Authorization: `Bearer ${token}` },
+      const result = await fetchWithOfflineCache<any>({
+        cacheKey: 'cache:admin-looms',
+        path: '/api/admin/looms',
+        token,
       });
-      const data = await response.json();
-      setLooms(data.looms);
+      setLooms(result.data?.looms || []);
     } catch (error) {
       Alert.alert('Error', 'Failed to fetch looms');
     } finally {
@@ -824,35 +983,42 @@ function LoomsTab({ token }: { token: string }) {
   };
 
   const handleCreate = async () => {
+    if (actionLoading) return;
     if (!formData.loom_name || !formData.type || !formData.rate_per_saree) {
       Alert.alert('Error', 'All fields are required');
       return;
     }
 
     try {
-      const response = await fetch(`${API_URL}/api/admin/looms`, {
+      setActionLoading(true);
+      const payload = {
+        ...formData,
+        rate_per_saree: parseFloat(formData.rate_per_saree),
+      };
+      const result = await requestWithOfflineQueue({
+        path: '/api/admin/looms',
         method: 'POST',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          ...formData,
-          rate_per_saree: parseFloat(formData.rate_per_saree),
-        }),
+        token,
+        body: payload,
+        dedupeKey: buildDedupeKey('/api/admin/looms', 'POST', payload),
+        conflictPolicy: 'server-wins',
       });
-
-      if (response.ok) {
+      if (result.queued) {
+        Alert.alert('Queued', 'Loom create request saved offline and will sync automatically.');
+        setFormData({ loom_name: '', type: '', rate_per_saree: '' });
+        setShowForm(false);
+      } else if (result.ok) {
         Alert.alert('Success', 'Loom created');
         setFormData({ loom_name: '', type: '', rate_per_saree: '' });
         setShowForm(false);
         fetchLooms();
       } else {
-        const data = await response.json();
-        Alert.alert('Error', data.detail);
+        Alert.alert('Error', result.data?.detail || 'Failed to create loom');
       }
     } catch (error) {
       Alert.alert('Error', 'Network error');
+    } finally {
+      setActionLoading(false);
     }
   };
 
@@ -864,13 +1030,25 @@ function LoomsTab({ token }: { token: string }) {
         style: 'destructive',
         onPress: async () => {
           try {
-            await fetch(`${API_URL}/api/admin/looms/${id}`, {
+            setActionLoading(true);
+            const result = await requestWithOfflineQueue({
+              path: `/api/admin/looms/${id}`,
               method: 'DELETE',
-              headers: { Authorization: `Bearer ${token}` },
+              token,
+              dedupeKey: `delete-loom:${id}`,
+              conflictPolicy: 'server-wins',
             });
+            if (result.queued) {
+              Alert.alert('Queued', 'Delete request saved offline and will sync automatically.');
+            } else if (!result.ok) {
+              Alert.alert('Error', result.data?.detail || 'Failed to delete');
+              return;
+            }
             fetchLooms();
           } catch (error) {
             Alert.alert('Error', 'Failed to delete');
+          } finally {
+            setActionLoading(false);
           }
         },
       },
@@ -883,34 +1061,34 @@ function LoomsTab({ token }: { token: string }) {
 
   return (
     <View>
-      <TouchableOpacity style={styles.addButton} onPress={() => setShowForm(!showForm)}>
+      <TouchableOpacity style={[styles.addButton, actionLoading && styles.disabledButton]} disabled={actionLoading} onPress={() => setShowForm(!showForm)}>
         <Text style={styles.addButtonText}>{showForm ? '✕ Cancel' : '+ Add Loom'}</Text>
       </TouchableOpacity>
 
       {showForm && (
-        <View style={styles.card}>
+        <View style={[styles.card, styles.formCard]}>
           <Text style={styles.cardTitle}>New Loom</Text>
           <TextInput
-            style={styles.input}
+            style={[styles.input, styles.formInput]}
             placeholder="Loom Name"
             value={formData.loom_name}
             onChangeText={(text) => setFormData({ ...formData, loom_name: text })}
           />
           <TextInput
-            style={styles.input}
+            style={[styles.input, styles.formInput]}
             placeholder="Type"
             value={formData.type}
             onChangeText={(text) => setFormData({ ...formData, type: text })}
           />
           <TextInput
-            style={styles.input}
+            style={[styles.input, styles.formInput]}
             placeholder="Rate per Saree (₹)"
             value={formData.rate_per_saree}
             onChangeText={(text) => setFormData({ ...formData, rate_per_saree: text })}
             keyboardType="numeric"
           />
-          <TouchableOpacity style={styles.primaryButton} onPress={handleCreate}>
-            <Text style={styles.primaryButtonText}>CREATE</Text>
+          <TouchableOpacity style={[styles.primaryButton, actionLoading && styles.disabledButton]} disabled={actionLoading} onPress={handleCreate}>
+            {actionLoading ? <ActivityIndicator color="#fff" /> : <Text style={styles.primaryButtonText}>CREATE</Text>}
           </TouchableOpacity>
         </View>
       )}
@@ -923,7 +1101,7 @@ function LoomsTab({ token }: { token: string }) {
               {loom.type} • ₹{loom.rate_per_saree}/saree
             </Text>
           </View>
-          <TouchableOpacity onPress={() => handleDelete(loom.id)} style={styles.deleteButton}>
+          <TouchableOpacity disabled={actionLoading} onPress={() => handleDelete(loom.id)} style={[styles.deleteButton, actionLoading && styles.disabledButton]}>
             <Text style={styles.deleteButtonText}>Delete</Text>
           </TouchableOpacity>
         </View>
@@ -937,9 +1115,14 @@ function AssignmentsTab({ token }: { token: string }) {
   const [employees, setEmployees] = useState<any[]>([]);
   const [looms, setLooms] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const [actionLoading, setActionLoading] = useState(false);
   const [showForm, setShowForm] = useState(false);
   const [selectedEmployee, setSelectedEmployee] = useState('');
   const [selectedLoom, setSelectedLoom] = useState('');
+
+  const availableLooms = looms.filter(
+    (loom) => !assignments.some((assignment) => assignment.loom_id === loom.id)
+  );
 
   useEffect(() => {
     fetchData();
@@ -947,21 +1130,14 @@ function AssignmentsTab({ token }: { token: string }) {
 
   const fetchData = async () => {
     try {
-      const [assignmentsRes, employeesRes, loomsRes] = await Promise.all([
-        fetch(`${API_URL}/api/admin/assignments`, { headers: { Authorization: `Bearer ${token}` } }),
-        fetch(`${API_URL}/api/admin/employees`, { headers: { Authorization: `Bearer ${token}` } }),
-        fetch(`${API_URL}/api/admin/looms`, { headers: { Authorization: `Bearer ${token}` } }),
+      const [assignmentsResult, employeesResult, loomsResult] = await Promise.all([
+        fetchWithOfflineCache<any>({ cacheKey: 'cache:admin-assignments', path: '/api/admin/assignments', token }),
+        fetchWithOfflineCache<any>({ cacheKey: 'cache:admin-employees', path: '/api/admin/employees', token }),
+        fetchWithOfflineCache<any>({ cacheKey: 'cache:admin-looms', path: '/api/admin/looms', token }),
       ]);
-
-      const [assignmentsData, employeesData, loomsData] = await Promise.all([
-        assignmentsRes.json(),
-        employeesRes.json(),
-        loomsRes.json(),
-      ]);
-
-      setAssignments(assignmentsData.assignments);
-      setEmployees(employeesData.employees.filter((e: any) => e.role === 'Employee'));
-      setLooms(loomsData.looms);
+      setAssignments(assignmentsResult.data?.assignments || []);
+      setEmployees((employeesResult.data?.employees || []).filter((e: any) => e.role === 'Employee'));
+      setLooms(loomsResult.data?.looms || []);
     } catch (error) {
       Alert.alert('Error', 'Failed to fetch data');
     } finally {
@@ -970,36 +1146,44 @@ function AssignmentsTab({ token }: { token: string }) {
   };
 
   const handleAssign = async () => {
+    if (actionLoading) return;
     if (!selectedEmployee || !selectedLoom) {
       Alert.alert('Error', 'Please select both employee and loom');
       return;
     }
 
     try {
-      const response = await fetch(`${API_URL}/api/admin/assignments`, {
+      setActionLoading(true);
+      const payload = {
+        employee_id: selectedEmployee,
+        loom_id: selectedLoom,
+      };
+      const result = await requestWithOfflineQueue({
+        path: '/api/admin/assignments',
         method: 'POST',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          employee_id: selectedEmployee,
-          loom_id: selectedLoom,
-        }),
+        token,
+        body: payload,
+        dedupeKey: buildDedupeKey('/api/admin/assignments', 'POST', payload),
+        conflictPolicy: 'server-wins',
       });
-
-      if (response.ok) {
+      if (result.queued) {
+        Alert.alert('Queued', 'Assignment request saved offline and will sync automatically.');
+        setSelectedEmployee('');
+        setSelectedLoom('');
+        setShowForm(false);
+      } else if (result.ok) {
         Alert.alert('Success', 'Loom assigned');
         setSelectedEmployee('');
         setSelectedLoom('');
         setShowForm(false);
         fetchData();
       } else {
-        const data = await response.json();
-        Alert.alert('Error', data.detail);
+        Alert.alert('Error', result.data?.detail || 'Failed to assign');
       }
     } catch (error) {
       Alert.alert('Error', 'Network error');
+    } finally {
+      setActionLoading(false);
     }
   };
 
@@ -1010,14 +1194,30 @@ function AssignmentsTab({ token }: { token: string }) {
         text: 'Remove',
         style: 'destructive',
         onPress: async () => {
+          const previousAssignments = assignments;
+          setAssignments((prev) => prev.filter((a) => a.id !== id));
           try {
-            await fetch(`${API_URL}/api/admin/assignments/${id}`, {
+            setActionLoading(true);
+            const result = await requestWithOfflineQueue({
+              path: `/api/admin/assignments/${id}`,
               method: 'DELETE',
-              headers: { Authorization: `Bearer ${token}` },
+              token,
+              dedupeKey: `delete-assignment:${id}`,
+              conflictPolicy: 'server-wins',
             });
+            if (result.queued) {
+              Alert.alert('Queued', 'Remove request saved offline and will sync automatically.');
+            } else if (!result.ok) {
+              setAssignments(previousAssignments);
+              Alert.alert('Error', result.data?.detail || 'Failed to remove');
+              return;
+            }
             fetchData();
           } catch (error) {
+            setAssignments(previousAssignments);
             Alert.alert('Error', 'Failed to remove');
+          } finally {
+            setActionLoading(false);
           }
         },
       },
@@ -1030,12 +1230,12 @@ function AssignmentsTab({ token }: { token: string }) {
 
   return (
     <View>
-      <TouchableOpacity style={styles.addButton} onPress={() => setShowForm(!showForm)}>
+      <TouchableOpacity style={[styles.addButton, actionLoading && styles.disabledButton]} disabled={actionLoading} onPress={() => setShowForm(!showForm)}>
         <Text style={styles.addButtonText}>{showForm ? '✕ Cancel' : '+ Assign Loom'}</Text>
       </TouchableOpacity>
 
       {showForm && (
-        <View style={styles.card}>
+        <View style={[styles.card, styles.formCard]}>
           <Text style={styles.cardTitle}>Assign Loom to Employee</Text>
           
           <Text style={styles.label}>Select Employee</Text>
@@ -1053,7 +1253,7 @@ function AssignmentsTab({ token }: { token: string }) {
 
           <Text style={styles.label}>Select Loom</Text>
           <ScrollView horizontal style={styles.chipContainer}>
-            {looms.map((loom) => (
+            {availableLooms.map((loom) => (
               <TouchableOpacity
                 key={loom.id}
                 style={[styles.chip, selectedLoom === loom.id && styles.chipActive]}
@@ -1062,10 +1262,13 @@ function AssignmentsTab({ token }: { token: string }) {
                 <Text style={styles.chipText}>{loom.loom_name}</Text>
               </TouchableOpacity>
             ))}
+            {availableLooms.length === 0 && (
+              <Text style={styles.emptyText}>All looms are currently assigned.</Text>
+            )}
           </ScrollView>
 
-          <TouchableOpacity style={styles.primaryButton} onPress={handleAssign}>
-            <Text style={styles.primaryButtonText}>ASSIGN</Text>
+          <TouchableOpacity style={[styles.primaryButton, actionLoading && styles.disabledButton]} disabled={actionLoading} onPress={handleAssign}>
+            {actionLoading ? <ActivityIndicator color="#fff" /> : <Text style={styles.primaryButtonText}>ASSIGN</Text>}
           </TouchableOpacity>
         </View>
       )}
@@ -1076,7 +1279,7 @@ function AssignmentsTab({ token }: { token: string }) {
             <Text style={styles.listItemTitle}>{assignment.employee_name}</Text>
             <Text style={styles.listItemSubtitle}>→ {assignment.loom_name}</Text>
           </View>
-          <TouchableOpacity onPress={() => handleRemove(assignment.id)} style={styles.deleteButton}>
+          <TouchableOpacity disabled={actionLoading} onPress={() => handleRemove(assignment.id)} style={[styles.deleteButton, actionLoading && styles.disabledButton]}>
             <Text style={styles.deleteButtonText}>Remove</Text>
           </TouchableOpacity>
         </View>
@@ -1102,11 +1305,12 @@ function WagesTab({ token }: { token: string }) {
 
   const fetchEmployees = async () => {
     try {
-      const response = await fetch(`${API_URL}/api/admin/employees/summary`, {
-        headers: { Authorization: `Bearer ${token}` },
+      const result = await fetchWithOfflineCache<any>({
+        cacheKey: 'cache:admin-employees-summary',
+        path: '/api/admin/employees/summary',
+        token,
       });
-      const data = await response.json();
-      setEmployees(data.employees);
+      setEmployees(result.data?.employees || []);
     } catch (error) {
       Alert.alert('Error', 'Failed to fetch employee data');
     } finally {
@@ -1136,31 +1340,34 @@ function WagesTab({ token }: { token: string }) {
     setProcessing(true);
 
     try {
-      const response = await fetch(`${API_URL}/api/admin/wages/settle`, {
+      const payload = {
+        employee_id: selectedEmployee.id,
+        loan_deduction: deduction,
+      };
+      const result = await requestWithOfflineQueue({
+        path: '/api/admin/wages/settle',
         method: 'POST',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          employee_id: selectedEmployee.id,
-          loan_deduction: deduction,
-        }),
+        token,
+        body: payload,
+        dedupeKey: buildDedupeKey('/api/admin/wages/settle', 'POST', payload),
+        conflictPolicy: 'server-wins',
       });
-
-      const data = await response.json();
-
-      if (response.ok) {
+      if (result.queued) {
+        Alert.alert('Queued', 'Wage settlement queued offline and will sync automatically.');
+        setShowSettleModal(false);
+        setSelectedEmployee(null);
+        setLoanDeduction('');
+      } else if (result.ok) {
         Alert.alert(
           'Success',
-          `Wages settled for ${selectedEmployee.name}\n\nTotal Sarees: ${data.total_sarees}\nTotal Wage: ₹${data.total_wage}\nLoan Deducted: ₹${data.loan_deduction}\nNet Payable: ₹${data.net_payable}\n\nRemaining Loan: ₹${data.new_remaining_loan}`
+          `Wages settled for ${selectedEmployee.name}\n\nTotal Sarees: ${result.data?.total_sarees}\nTotal Wage: ₹${result.data?.total_wage}\nLoan Deducted: ₹${result.data?.loan_deduction}\nNet Payable: ₹${result.data?.net_payable}\n\nRemaining Loan: ₹${result.data?.new_remaining_loan}`
         );
         setShowSettleModal(false);
         setSelectedEmployee(null);
         setLoanDeduction('');
         fetchEmployees();
       } else {
-        Alert.alert('Error', data.detail);
+        Alert.alert('Error', result.data?.detail || 'Failed to settle wages');
       }
     } catch (error) {
       Alert.alert('Error', 'Network error');
@@ -1187,21 +1394,24 @@ function WagesTab({ token }: { token: string }) {
 
     try {
       const endpoint = loanAction === 'give' ? 'give' : 'reduce';
-      const response = await fetch(`${API_URL}/api/admin/loan/${endpoint}`, {
+      const payload = {
+        employee_id: selectedEmployee.id,
+        amount,
+      };
+      const result = await requestWithOfflineQueue({
+        path: `/api/admin/loan/${endpoint}`,
         method: 'POST',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          employee_id: selectedEmployee.id,
-          amount,
-        }),
+        token,
+        body: payload,
+        dedupeKey: buildDedupeKey(`/api/admin/loan/${endpoint}`, 'POST', payload),
+        conflictPolicy: 'server-wins',
       });
-
-      const data = await response.json();
-
-      if (response.ok) {
+      if (result.queued) {
+        Alert.alert('Queued', `Loan ${loanAction === 'give' ? 'give' : 'reduce'} request queued offline and will sync automatically.`);
+        setShowLoanModal(false);
+        setSelectedEmployee(null);
+        setLoanAmount('');
+      } else if (result.ok) {
         Alert.alert(
           'Success',
           `Loan ${loanAction === 'give' ? 'given' : 'reduced'} successfully\nAmount: ₹${amount}`
@@ -1211,7 +1421,7 @@ function WagesTab({ token }: { token: string }) {
         setLoanAmount('');
         fetchEmployees();
       } else {
-        Alert.alert('Error', data.detail);
+        Alert.alert('Error', result.data?.detail || 'Loan action failed');
       }
     } catch (error) {
       Alert.alert('Error', 'Network error');
@@ -1417,10 +1627,12 @@ function AnalyticsTab({ token }: { token: string}) {
 
   const fetchAnalytics = async () => {
     try {
-      const response = await fetch(`${API_URL}/api/admin/employees/summary`, {
-        headers: { Authorization: `Bearer ${token}` },
+      const result = await fetchWithOfflineCache<any>({
+        cacheKey: 'cache:admin-employees-summary',
+        path: '/api/admin/employees/summary',
+        token,
       });
-      const data = await response.json();
+      const data = result.data || { employees: [] };
       
       // Calculate overview metrics
       const totalEmployees = data.employees.length;
@@ -1788,7 +2000,7 @@ function ReportsTab({ token }: { token: string }) {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: '#f3f4f6',
+    backgroundColor: '#eef2f7',
   },
   centerContainer: {
     flex: 1,
@@ -1800,7 +2012,66 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   scrollContent: {
-    padding: 16,
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+  },
+  syncBanner: {
+    backgroundColor: '#e0f2fe',
+    borderWidth: 1,
+    borderColor: '#7dd3fc',
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 10,
+    marginBottom: 10,
+  },
+  syncBannerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  syncBannerText: {
+    color: '#075985',
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  syncDiagnosticsButton: {
+    backgroundColor: '#0369a1',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+  },
+  syncDiagnosticsButtonText: {
+    color: '#fff',
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  syncDiagnosticsPanel: {
+    marginTop: 10,
+    borderTopWidth: 1,
+    borderTopColor: '#bae6fd',
+    paddingTop: 8,
+  },
+  syncDiagnosticsMeta: {
+    color: '#0c4a6e',
+    fontSize: 12,
+    marginBottom: 6,
+  },
+  syncDiagnosticsItemWrap: {
+    marginBottom: 8,
+  },
+  syncDiagnosticsItem: {
+    color: '#0f172a',
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  syncDiagnosticsSubItem: {
+    color: '#334155',
+    fontSize: 12,
+  },
+  syncDiagnosticsError: {
+    color: '#b91c1c',
+    fontSize: 12,
   },
   loginContainer: {
     flex: 1,
@@ -1824,26 +2095,27 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    padding: 16,
+    paddingHorizontal: 16,
+    paddingVertical: 14,
     backgroundColor: '#fff',
     borderBottomWidth: 1,
-    borderBottomColor: '#e2e8f0',
+    borderBottomColor: '#dbe3ee',
   },
   headerTitle: {
-    fontSize: 22,
+    fontSize: 24,
     fontWeight: 'bold',
-    color: '#1e293b',
+    color: '#0f172a',
   },
   headerSubtitle: {
     fontSize: 14,
-    color: '#64748b',
+    color: '#475569',
     marginTop: 2,
   },
   logoutButton: {
-    paddingHorizontal: 16,
-    paddingVertical: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
     backgroundColor: '#ef4444',
-    borderRadius: 8,
+    borderRadius: 10,
   },
   logoutText: {
     color: '#fff',
@@ -1852,20 +2124,26 @@ const styles = StyleSheet.create({
   },
   card: {
     backgroundColor: '#fff',
-    borderRadius: 12,
-    padding: 16,
-    marginBottom: 16,
+    borderRadius: 14,
+    padding: 18,
+    marginBottom: 14,
+    borderWidth: 1,
+    borderColor: '#dbe3ee',
     shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.1,
-    shadowRadius: 4,
-    elevation: 3,
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.06,
+    shadowRadius: 3,
+    elevation: 1,
   },
   cardTitle: {
     fontSize: 18,
     fontWeight: 'bold',
     color: '#1e293b',
-    marginBottom: 12,
+    marginBottom: 14,
+  },
+  formCard: {
+    paddingTop: 16,
+    paddingBottom: 14,
   },
   statusBadge: {
     flexDirection: 'row',
@@ -1952,17 +2230,20 @@ const styles = StyleSheet.create({
   input: {
     backgroundColor: '#f8fafc',
     borderWidth: 1,
-    borderColor: '#e2e8f0',
-    borderRadius: 8,
+    borderColor: '#cfd9e6',
+    borderRadius: 10,
     paddingHorizontal: 16,
     paddingVertical: 14,
     fontSize: 16,
-    color: '#1e293b',
+    color: '#0f172a',
+  },
+  formInput: {
+    marginBottom: 10,
   },
   primaryButton: {
     backgroundColor: '#2563eb',
-    paddingVertical: 16,
-    borderRadius: 8,
+    paddingVertical: 14,
+    borderRadius: 10,
     alignItems: 'center',
     marginTop: 8,
     minHeight: 52,
@@ -2006,15 +2287,25 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     paddingVertical: 20,
   },
-  tabContainer: {
+  tabBarWrap: {
     backgroundColor: '#fff',
     borderBottomWidth: 1,
-    borderBottomColor: '#e2e8f0',
+    borderBottomColor: '#dbe3ee',
+  },
+  tabContainer: {
+    backgroundColor: '#fff',
     paddingHorizontal: 8,
+    flexGrow: 0,
+    minHeight: 58,
+    maxHeight: 58,
+  },
+  tabScrollContent: {
+    alignItems: 'center',
+    flexGrow: 0,
   },
   tab: {
-    paddingVertical: 16,
-    paddingHorizontal: 20,
+    paddingVertical: 14,
+    paddingHorizontal: 18,
     borderBottomWidth: 3,
     borderBottomColor: 'transparent',
     minWidth: 100,
@@ -2023,9 +2314,9 @@ const styles = StyleSheet.create({
     borderBottomColor: '#2563eb',
   },
   tabText: {
-    fontSize: 14,
+    fontSize: 15,
     fontWeight: '600',
-    color: '#64748b',
+    color: '#475569',
   },
   activeTabText: {
     color: '#2563eb',
@@ -2033,12 +2324,17 @@ const styles = StyleSheet.create({
   tabContent: {
     padding: 16,
   },
+  adminContentContainer: {
+    paddingHorizontal: 16,
+    paddingTop: 12,
+    paddingBottom: 16,
+  },
   addButton: {
     backgroundColor: '#2563eb',
-    paddingVertical: 16,
-    borderRadius: 8,
+    paddingVertical: 14,
+    borderRadius: 10,
     alignItems: 'center',
-    marginBottom: 16,
+    marginBottom: 12,
     minHeight: 52,
   },
   addButtonText: {
@@ -2048,15 +2344,16 @@ const styles = StyleSheet.create({
   },
   roleButtons: {
     flexDirection: 'row',
-    gap: 8,
-    marginBottom: 16,
+    gap: 10,
+    marginTop: 2,
+    marginBottom: 14,
   },
   roleButton: {
     flex: 1,
     paddingVertical: 12,
     borderWidth: 1,
     borderColor: '#e2e8f0',
-    borderRadius: 8,
+    borderRadius: 10,
     alignItems: 'center',
     backgroundColor: '#f8fafc',
   },
@@ -2069,14 +2366,19 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     color: '#475569',
   },
+  roleButtonTextActive: {
+    color: '#fff',
+  },
   listItem: {
     backgroundColor: '#fff',
-    borderRadius: 8,
+    borderRadius: 12,
     padding: 16,
     marginBottom: 12,
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
+    borderWidth: 1,
+    borderColor: '#dbe3ee',
     shadowColor: '#000',
     shadowOffset: { width: 0, height: 1 },
     shadowOpacity: 0.05,
